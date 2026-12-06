@@ -18,7 +18,7 @@ import html
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # --- НАСТРОЙКИ ---
-BOT_TOKEN = "ТВОЙ_ТОКЕН_БОТА" # Замени на свой токен
+BOT_TOKEN = os.environ.get("BOT_TOKEN") # Замени на свой токен
 WEBAPP_HOST = "0.0.0.0"
 WEBAPP_PORT = 8080
 # URL, по которому будет доступен твой index.html (для теста можно использовать Ngrok)
