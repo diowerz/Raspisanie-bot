@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Расписание ИПЭК</title>
+    <!-- Подключаем Telegram WebApp API -->
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+        /* --- Material You (M3) Tokens --- */
+        :root {
+            /* Surface Colors */
+            --md-sys-color-surface: #141218;
+            --md-sys-color-surface-container-low: #1D1B20;
+            --md-sys-color-surface-container: #211F26;
+            --md-sys-color-surface-container-high: #2B2930;
+            --md-sys-color-surface-container-highest: #36343B;
+            
+            /* Primary */
+            --md-sys-color-primary: #D0BCFF;
+            --md-sys-color-on-primary: #381E72;
+            --md-sys-color-primary-container: #4F378B;
+            --md-sys-color-on-primary-container: #EADDFF;
+            
+            /* Secondary */
+            --md-sys-color-secondary-container: #4A4458;
+            --md-sys-color-on-secondary-container: #E8DEF8;
+            
+            /* Text & Outlines */
+            --md-sys-color-on-surface: #E6E0E9;
+            --md-sys-color-on-surface-variant: #CAC4D0;
+            --md-sys-color-outline: #938F99;
+            --md-sys-color-outline-variant: #49454F;
+            
+            /* Shapes */
+            --md-sys-shape-corner-small: 8px;
+            --md-sys-shape-corner-medium: 16px;
+            --md-sys-shape-corner-large: 24px;
+            --md-sys-shape-corner-full: 100px;
+            
+            --md-ref-typeface: 'Roboto', system-ui, -apple-system, sans-serif;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            font-family: var(--md-ref-typeface);
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        body {
+            background-color: var(--md-sys-color-surface);
+            color: var(--md-sys-color-on-surface);
+            padding: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+            min-height: 100vh;
+        }
+
+        /* --- Заголовок --- */
+        .header-title {
+            font-size: 24px;
+            font-weight: 400;
+            padding: 0 4px;
+        }
+
+        /* --- Табы --- */
+        .tabs-container {
+            display: flex;
+            background-color: var(--md-sys-color-surface-container);
+            border-radius: var(--md-sys-shape-corner-full);
+            padding: 4px;
+            gap: 4px;
+        }
+
+        .tab-btn {
+            flex: 1;
+            background: transparent;
+            border: none;
+            color: var(--md-sys-color-on-surface-variant);
+            padding: 10px 0;
+            font-size: 14px;
+            font-weight: 500;
+            border-radius: var(--md-sys-shape-corner-full);
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+
+        .tab-btn.active {
+            background-color: var(--md-sys-color-secondary-container);
+            color: var(--md-sys-color-on-secondary-container);
+        }
+
+        /* --- Чипсы --- */
+        .chips-scroll {
+            display: flex;
+            gap: 8px;
+            overflow-x: auto;
+            padding-bottom: 4px;
+            scrollbar-width: none;
+        }
+        .chips-scroll::-webkit-scrollbar { display: none; }
+
+        .chip {
+            background-color: transparent;
+            color: var(--md-sys-color-on-surface);
+            border: 1px solid var(--md-sys-color-outline-variant);
+            border-radius: var(--md-sys-shape-corner-small);
+            padding: 8px 16px;
+            font-size: 14px;
+            font-weight: 500;
+            white-space: nowrap;
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+
+        .chip.active {
+            background-color: var(--md-sys-color-secondary-container);
+            color: var(--md-sys-color-on-secondary-container);
+            border-color: transparent;
+        }
+
+        /* --- Навигация по датам --- */
+        .date-nav {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+        }
+
+        .icon-btn {
+            background-color: var(--md-sys-color-surface-container-high);
+            color: var(--md-sys-color-primary);
+            border: none;
+            width: 40px;
+            height: 40px;
+            border-radius: var(--md-sys-shape-corner-full);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 24px;
+            cursor: pointer;
+            transition: background-color 0.2s ease;
+        }
+        .icon-btn:active { background-color: var(--md-sys-color-surface-container-highest); }
+
+        .date-display {
+            flex-grow: 1;
+            background-color: var(--md-sys-color-surface-container-low);
+            color: var(--md-sys-color-on-surface);
+            border: none;
+            padding: 10px;
+            border-radius: var(--md-sys-shape-corner-medium);
+            text-align: center;
+            font-size: 15px;
+            font-weight: 500;
+            cursor: pointer;
+        }
+
+        /* --- Список пар --- */
+        .schedule-list {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            margin-top: 8px;
+        }
+
+        /* --- Карточка пары --- */
+        .lesson-card {
+            background-color: var(--md-sys-color-surface-container-low);
+            border-radius: var(--md-sys-shape-corner-large);
+            padding: 16px;
+            display: flex;
+            gap: 16px;
+            align-items: stretch;
+        }
+
+        .lesson-card.active-session {
+            background-color: var(--md-sys-color-surface-container-high);
+            box-shadow: inset 4px 0 0 0 var(--md-sys-color-primary);
+            padding-left: 16px;
+        }
+
+        .lesson-card.past-session {
+            opacity: 0.55;
+        }
+
+        .lesson-left {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            min-width: 48px;
+            gap: 4px;
+        }
+
+        .lesson-number {
+            font-size: 20px;
+            font-weight: 600;
+            color: var(--md-sys-color-on-surface);
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .status-dot { font-size: 10px; }
+        .status-future { color: var(--md-sys-color-outline); }
+        .status-now { color: var(--md-sys-color-primary); }
+        .status-past { color: var(--md-sys-color-outline-variant); }
+
+        .lesson-time {
+            font-size: 12px;
+            color: var(--md-sys-color-on-surface-variant);
+            text-align: center;
+            line-height: 1.3;
+        }
+
+        .lesson-right {
+            display: flex;
+            flex-direction: column;
+            flex-grow: 1;
+            gap: 12px;
+            justify-content: center;
+        }
+
+        .subject-block {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+
+        .subject-name {
+            font-size: 16px;
+            font-weight: 500;
+            color: var(--md-sys-color-on-surface);
+            line-height: 1.3;
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+
+        .subject-details {
+            font-size: 13px;
+            color: var(--md-sys-color-on-surface-variant);
+            line-height: 1.4;
+        }
+
+        .subject-block:not(:last-child) {
+            border-bottom: 1px solid var(--md-sys-color-outline-variant);
+            padding-bottom: 12px;
+        }
+
+        .badge-distance {
+            background-color: var(--md-sys-color-primary-container);
+            color: var(--md-sys-color-on-primary-container);
+            font-size: 10px;
+            padding: 2px 8px;
+            border-radius: var(--md-sys-shape-corner-small);
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        .loader {
+            text-align: center;
+            color: var(--md-sys-color-on-surface-variant);
+            margin-top: 20px;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="header-title" id="header-title">Расписание</div>
+
+    <div class="tabs-container">
+        <button class="tab-btn active" onclick="switchTab('group')">Группы</button>
+        <button class="tab-btn" onclick="switchTab('teacher')">Преподаватели</button>
+    </div>
+
+    <div class="chips-scroll" id="chips-container">
+        <!-- Чипсы групп -->
+    </div>
+
+    <div class="date-nav">
+        <button class="icon-btn" onclick="changeDate(-1)">&lt;</button>
+        <button class="date-display" id="date-display">Загрузка...</button>
+        <button class="icon-btn" onclick="changeDate(1)">&gt;</button>
+    </div>
+
+    <div class="schedule-list" id="schedule-container">
+        <div class="loader">Загрузка расписания...</div>
+    </div>
+
+    <script>
+        // Инициализация Telegram WebApp
+        const tg = window.Telegram.WebApp;
+        tg.expand(); // Разворачиваем на весь экран
+
+        // --- ЛОГИКА ДАННЫХ ---
+        const state = {
+            tab: 'group',
+            entity: 'И-26-1',
+            date: new Date(),
+            schedule: []
+        };
+
+        const groupsList = ['И-26-1', 'И-26-2', 'В-26-1', '3-26-1'];
+        const teachersList = ['Созонова Е.А.', 'Ефремова И.Ю.', 'Шагиева А.М.'];
+
+        // Форматирование даты (например: "7 декабря, Пн")
+        const months = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+        const days = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
+        
+        function updateDateDisplay() {
+            const d = state.date;
+            document.getElementById('date-display').innerText = `${d.getDate()} ${months[d.getMonth()]}, ${days[d.getDay()]}`;
+        }
+
+        // Запрос данных у бота (пока заглушка, бот потом будет присылать)
+        function fetchScheduleFromBot() {
+            document.getElementById('schedule-container').innerHTML = '<div class="loader">Загрузка...</div>';
+            
+            // Отправляем событие в Telegram, чтобы бот понял, что нужно прислать данные
+            const payload = {
+                action: "fetch_schedule",
+                tab: state.tab,
+                entity: state.entity,
+                date: state.date.toISOString().split('T')[0] // YYYY-MM-DD
+            };
+            
+            // В реальном приложении бот пришлет ответ, мы его отловим в bot.py
+            tg.sendData(JSON.stringify(payload));
+            
+            // --- ЗАГЛУШКА ДЛЯ ТЕСТА (Чтобы ты увидел дизайн) ---
+            // Позже удалишь этот блок, когда сделаешь реальный парсинг в боте
+            setTimeout(() => {
+                const testData = [
+                    { num: "1", start: "08:30", end: "10:00", status: "now", items: [
+                        { subject: "Разговоры о важном", teacher: "Метухова Н.П.", room: "403", isDistance: false },
+                        { subject: "География", teacher: "Гончаренко Г.А.", room: "702", isDistance: false }
+                    ]},
+                    { num: "2", start: "10:10", end: "11:30", status: "future", items: [
+                        { subject: "Информатика", teacher: "Жуйкова Л.П.", room: "209", isDistance: false }
+                    ]},
+                    { num: "3", start: "12:00", end: "13:30", status: "future", items: [
+                        { subject: "Химия", teacher: "Шагиева А.М.", room: "206", isDistance: true }
+                    ]}
+                ];
+                renderSchedule(testData);
+            }, 500);
+        }
+
+        // --- РЕНДЕР ---
+        function switchTab(tab) {
+            state.tab = tab;
+            document.querySelectorAll('.tab-btn').forEach((btn, idx) => {
+                if ((tab === 'group' && idx === 0) || (tab === 'teacher' && idx === 1)) {
+                    btn.classList.add('active');
+                } else {
+                    btn.classList.remove('active');
+                }
+            });
+            renderChips();
+            fetchScheduleFromBot();
+        }
+
+        function renderChips() {
+            const container = document.getElementById('chips-container');
+            container.innerHTML = '';
+            const items = state.tab === 'group' ? groupsList : teachersList;
+            
+            items.forEach(item => {
+                const chip = document.createElement('div');
+                chip.className = `chip ${state.entity === item ? 'active' : ''}`;
+                chip.innerText = item;
+                chip.onclick = () => {
+                    state.entity = item;
+                    renderChips();
+                    fetchScheduleFromBot();
+                };
+                container.appendChild(chip);
+            });
+        }
+
+        function changeDate(offset) {
+            state.date.setDate(state.date.getDate() + offset);
+            updateDateDisplay();
+            fetchScheduleFromBot();
+        }
+
+        function renderSchedule(data) {
+            const container = document.getElementById('schedule-container');
+            container.innerHTML = '';
+
+            if (!data || data.length === 0) {
+                container.innerHTML = '<div class="loader" style="font-style: italic;">Занятий нет</div>';
+                return;
+            }
+
+            const statusIcons = {
+                future: '<span class="status-dot status-future">●</span>',
+                now: '<span class="status-dot status-now">●</span>',
+                past: '<span class="status-dot status-past">×</span>'
+            };
+
+            data.forEach(lesson => {
+                let cardClass = 'lesson-card';
+                if (lesson.status === 'now') cardClass += ' active-session';
+                if (lesson.status === 'past') cardClass += ' past-session';
+
+                let leftHtml = `
+                    <div class="lesson-left">
+                        <div class="lesson-number">
+                            ${lesson.num} ${statusIcons[lesson.status] || statusIcons.future}
+                        </div>
+                        <div class="lesson-time">
+                            ${lesson.start}<br>${lesson.end}
+                        </div>
+                    </div>
+                `;
+
+                let rightHtml = `<div class="lesson-right">`;
+                
+                lesson.items.forEach(item => {
+                    let distTag = item.isDistance ? `<span class="badge-distance">Дист.</span>` : '';
+                    
+                    let roomStr = item.room;
+                    if (roomStr && !roomStr.toLowerCase().includes('каб') && /[а-яa-z]/i.test(roomStr)) {
+                        // Оставляем как есть
+                    } else if (roomStr && !roomStr.includes('каб.')) {
+                        roomStr = `каб. ${roomStr}`;
+                    }
+
+                    let detailsArr = [];
+                    if (item.teacher) detailsArr.push(item.teacher);
+                    if (roomStr) detailsArr.push(roomStr);
+                    
+                    rightHtml += `
+                        <div class="subject-block">
+                            <div class="subject-name">${item.subject} ${distTag}</div>
+                            <div class="subject-details">${detailsArr.join(' • ')}</div>
+                        </div>
+                    `;
+                });
+                rightHtml += `</div>`;
+
+                container.innerHTML += `<div class="${cardClass}">${leftHtml}${rightHtml}</div>`;
+            });
+        }
+
+        // Первичная инициализация при открытии
+        updateDateDisplay();
+        renderChips();
+        fetchScheduleFromBot();
+
+    </script>
+</body>
+</html>
