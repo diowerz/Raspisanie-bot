@@ -13,30 +13,36 @@ import requests
 from bs4 import BeautifulSoup
 import urllib3
 
-# Отключаем предупреждения SSL (как в юзерботе)
+# Отключаем предупреждения SSL
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # --- НАСТРОЙКИ ---
-# Токен берется из переменных окружения (которые ты задал на хостинге)
-BOT_TOKEN = os.environ.get("BOT_TOKEN") 
+BOT_TOKEN = os.environ.get("BOT_TOKEN")
 if not BOT_TOKEN:
-    raise ValueError("Не задан BOT_TOKEN в переменных окружения!")
+    raise ValueError("Не задан BOT_TOKEN!")
 
 WEBAPP_HOST = "0.0.0.0"
-WEBAPP_PORT = int(os.environ.get("PORT", 8080)) # Хостинг сам подставит порт
+WEBAPP_PORT = int(os.environ.get("PORT", 3000)) 
 BASE_URL = "https://www.pilot-ipek.ru"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
 }
 
-# Прокси (по умолчанию None). Управляется командой /proxy
-PROXIES = None
+# --- ТВОЙ ПРОКСИ ---
+PROXY_URL = "socks5://gzvzPo:ewKq1V@95.181.157.71:8000"
+PROXIES = {"http": PROXY_URL, "https": PROXY_URL}
+
+# --- НАСТРОЙКИ ГРУППЫ СИГНАЛА ---
+# ВАЖНО: Твой бот должен быть админом в этой группе!
+SIGNAL_CHAT_ID = -1004361834522 # Замени на реальный ID группы (если он отличается)
 
 logging.basicConfig(level=logging.INFO)
 
-# Создаем бота
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
+
+# Хранилище для активных групп/чатов, куда мы закрепили расписание
+active_chats = {}
 
 # --- ВЕБ-СЕРВЕР ДЛЯ РАЗДАЧИ HTML ---
 async def handle_index(request):
@@ -46,7 +52,7 @@ async def handle_index(request):
     except FileNotFoundError:
         return web.Response(text="index.html не найден", status=404)
 
-# --- ПАРСИНГ (Вставь сюда свой код из юзербота) ---
+# --- ПАРСИНГ (Берем твой код из юзербота) ---
 def fmt_cabinet(cab: str) -> str:
     if not cab: return ""
     c_low = cab.lower()
@@ -73,20 +79,67 @@ async def get_day_data(d, teacher_name=None):
     html_text = await fetch_site(d, teacher_name)
     if not html_text: return []
     
-    # ЗДЕСЬ ДОЛЖЕН БЫТЬ ТВОЙ КОД BEAUTIFULSOUP ИЗ ЮЗЕРБОТА
-    # Я возвращаю заглушку, чтобы бот запустился
-    return [{
-        "num": "1", "start": "08:30", "end": "10:00", "status": "now",
-        "items": [{"subject": "Пример", "teacher": "Иванов И.И.", "room": "101", "isDistance": False}]
-    }]
+    soup = BeautifulSoup(html_text, "html.parser")
+    # ... ТУТ ВСТАВЬ СВОЙ КОД BEAUTIFULSOUP ИЗ ЮЗЕРБОТА ...
+    # Пока заглушка:
+    return [{"num": "1", "start": "08:30", "end": "10:00", "status": "now", "items": [{"subject": "Пример", "teacher": "Иванов И.И.", "room": "101", "isDistance": False}]}]
+
+# --- ПЛАНИРОВЩИК (Логика из юзербота) ---
+def get_next_update_time(now: datetime) -> datetime:
+    weekday = now.weekday() 
+    # Суббота/Воскресенье
+    if weekday == 6: return now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    
+    # Стандартные звонки (можно дописать SATURDAY_BELLS)
+    bells = [("08:30", "10:00"), ("10:10", "11:40"), ("12:00", "13:30"), ("13:40", "15:10")]
+    boundaries = []
+    for start, end in bells:
+        for t in (start, end):
+            h, m = map(int, t.split(':'))
+            boundaries.append(now.replace(hour=h, minute=m, second=0, microsecond=0))
+            
+    future_bounds = [b for b in boundaries if b > now]
+    return future_bounds[0] if future_bounds else now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+
+# --- ФОНОВОЕ ОБНОВЛЕНИЕ ---
+async def chat_updater_loop():
+    """Фоновый цикл обновления всех активных чатов"""
+    while True:
+        try:
+            if not active_chats:
+                await asyncio.sleep(60)
+                continue
+                
+            now = datetime.now()
+            next_update = get_next_update_time(now)
+            sleep_seconds = (next_update - now).total_seconds()
+            
+            if sleep_seconds > 0:
+                await asyncio.sleep(sleep_seconds + 2)
+                
+            # После пробуждения обновляем
+            logging.info("Плановое обновление расписания...")
+            await force_refresh_all_chats()
+            
+        except Exception as e:
+            logging.error(f"Ошибка в планировщике: {e}")
+            await asyncio.sleep(60)
+
+async def force_refresh_all_chats():
+    """Принудительно обновляет сообщения во всех активных чатах"""
+    for chat_id, msg_id in list(active_chats.items()):
+        try:
+            # Тут ты вызываешь функцию парсинга и генерации HTML для виджета
+            # И редактируешь сообщение через bot.edit_message_text() или bot.edit_message_reply_markup()
+            pass 
+        except Exception as e:
+            logging.error(f"Не удалось обновить {chat_id}: {e}")
 
 # --- ХЕНДЛЕРЫ БОТА ---
 
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
-    # Ссылка на твой WebApp (хостинг выдаст её после деплоя)
-    # ВАЖНО: Замени "https://твой-домен.com" на реальную ссылку, которую даст хостинг!
-    webapp_url = os.environ.get("WEBAPP_URL", "https://твой-домен.com")
+    webapp_url = os.environ.get("WEBAPP_URL", "https://твой-домен.хостинг.ру")
     
     builder = InlineKeyboardBuilder()
     builder.row(InlineKeyboardButton(
@@ -98,44 +151,20 @@ async def cmd_start(message: types.Message):
         reply_markup=builder.as_markup()
     )
 
-@dp.message(Command("proxy"))
-async def cmd_proxy(message: types.Message):
-    global PROXIES
-    args = message.text.split()
+# --- СИГНАЛ ОБНОВЛЕНИЯ ИЗ ГРУППЫ ---
+@dp.message(F.chat.id == SIGNAL_CHAT_ID, F.text.contains("#ipek_update"))
+async def handle_signal(message: types.Message):
+    logging.info("Получен сигнал #ipek_update! Обновляю расписание...")
     
-    if len(args) == 1:
-        status = "включен" if PROXIES else "выключен"
-        await message.answer(f"Прокси сейчас **{status}**.\n\nИспользуй:\n`/proxy on` - включить\n`/proxy off` - выключить\n`/proxy set socks5://user:pass@ip:port` - задать")
-        return
-
-    action = args[1].lower()
+    # Если у тебя есть активные чаты, обновляем их
+    await force_refresh_all_chats()
     
-    if action == "on":
-        if not PROXIES: await message.answer("❌ Прокси не задан. Используй `/proxy set <url>`")
-        else: await message.answer("🟢 Прокси включен (если был сохранен).")
-            
-    elif action == "off":
-        PROXIES = None
-        await message.answer("🔴 Прокси выключен.")
-        
-    elif action == "set":
-        if len(args) < 3: return await message.answer("❌ Укажи ссылку: `/proxy set socks5://user:pass@ip:port`")
-        proxy_url = args[2]
-        PROXIES = {"http": proxy_url, "https": proxy_url}
-        await message.answer(f"✅ Прокси установлен: `{proxy_url}`")
-
-@dp.message(F.content_type == types.ContentType.WEB_APP_DATA)
-async def handle_webapp_data(message: types.Message):
-    try:
-        data = json.loads(message.web_app_data.data)
-        action = data.get("action")
-        if action:
-            await message.answer(f"Бот получил команду: {action}\n(Тут в будущем будет обновление данных)")
-    except Exception as e:
-        await message.answer(f"Ошибка: {e}")
+    # Можно отправить реакцию или ответить в группу, что обновлено
+    # await message.reply("Расписание обновлено!")
 
 # --- ЗАПУСК ---
 async def main():
+    # Запуск веб-сервера (для WebApp)
     app = web.Application()
     app.router.add_get('/', handle_index)
     runner = web.AppRunner(app)
@@ -144,6 +173,10 @@ async def main():
     await site.start()
     logging.info(f"Веб-сервер запущен на порту {WEBAPP_PORT}")
     
+    # Запуск фонового обновления
+    asyncio.create_task(chat_updater_loop())
+    
+    # Запуск бота
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
