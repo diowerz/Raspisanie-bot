@@ -285,7 +285,6 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
     header = f"<b>Расписание на {date_str}</b>\n{type_str}: <b>{entity}</b>\n\n"
     
     if not lessons:
-        # ИСПРАВЛЕНО: добавлен перенос строки, чтобы "Обновлено" не прилипало
         text = header + "Занятий нет\n\n" 
     else:
         text = header
@@ -301,7 +300,6 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
             elif ip: status = "×"
             else: status = "○"
             
-            # ИСПРАВЛЕНО: время в <code> для моноширинного шрифта
             time_str = f"<code>{les['start_time'].strftime('%H:%M')} - {les['end_time'].strftime('%H:%M')}</code>"
             
             info = []
@@ -320,7 +318,6 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
 
     if LAST_GLOBAL_UPDATE:
         update_time = datetime.fromtimestamp(LAST_GLOBAL_UPDATE).strftime('%H:%M:%S')
-        # ИСПРАВЛЕНО: время обновления тоже в <code>
         text += f"<i>Обновлено: <code>{update_time}</code></i>"
 
     builder = InlineKeyboardBuilder()
@@ -339,23 +336,23 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
     entity_encoded = f"t:{entity}" if is_teacher else f"g:{entity}"
     prev_date = (target_date - timedelta(days=1)).strftime("%Y-%m-%d")
     next_date = (target_date + timedelta(days=1)).strftime("%Y-%m-%d")
-    cur_date = target_date.strftime("%Y-%m-%d")
     
+    # НОВЫЕ НАЗВАНИЯ КНОПОК
     builder.row(
-        types.InlineKeyboardButton(text="Вчера", callback_data=f"date:{prev_date}:{entity_encoded}"),
+        types.InlineKeyboardButton(text="« Пред. день", callback_data=f"date:{prev_date}:{entity_encoded}"),
         types.InlineKeyboardButton(text="Выбрать дату", callback_data=f"cal:{target_date.year}:{target_date.month}:{entity_encoded}"),
-        types.InlineKeyboardButton(text="Завтра", callback_data=f"date:{next_date}:{entity_encoded}")
+        types.InlineKeyboardButton(text="След. день »", callback_data=f"date:{next_date}:{entity_encoded}")
     )
     
-    today_str = datetime.now().strftime("%Y-%m-%d")
+    # Кнопка "К текущему" - ведет на умную дату (сегодня или завтра)
     builder.row(
-        types.InlineKeyboardButton(text="Сбросить", callback_data=f"date:{today_str}:{entity_encoded}"),
+        types.InlineKeyboardButton(text="К текущему", callback_data=f"actual:{entity_encoded}"),
         types.InlineKeyboardButton(text="Обновить", callback_data=f"refresh:{entity_encoded}")
     )
     
     is_subscribed = user_id in SUBSCRIBERS if user_id else False
     notif_text = "Уведомления: [Вкл]" if is_subscribed else "Уведомления: [Выкл]"
-    builder.row(types.InlineKeyboardButton(text=notif_text, callback_data=f"toggle:{cur_date}:{entity_encoded}"))
+    builder.row(types.InlineKeyboardButton(text=notif_text, callback_data=f"toggle:{target_date.strftime('%Y-%m-%d')}:{entity_encoded}"))
 
     return text, builder.as_markup()
 
@@ -448,6 +445,19 @@ async def handle_date_select(call: CallbackQuery):
     entity = entity_encoded.split(":", 1)[1]
     
     text, markup = await render_schedule(target_date, entity, is_teacher, user_id=call.from_user.id)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await call.answer()
+
+# НОВЫЙ ХЕНДЛЕР ДЛЯ КНОПКИ "К ТЕКУЩЕМУ"
+@dp.callback_query(F.data.startswith("actual:"))
+async def handle_actual_date(call: CallbackQuery):
+    entity_encoded = call.data.split(":", 1)[1]
+    is_teacher = entity_encoded.startswith("t:")
+    entity = entity_encoded.split(":", 1)[1]
+    
+    actual_date = await get_actual_start_date(entity, is_teacher)
+    
+    text, markup = await render_schedule(actual_date, entity, is_teacher, user_id=call.from_user.id)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     await call.answer()
 
