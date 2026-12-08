@@ -1,5 +1,4 @@
-aiogram
-aiohttp
-aiohttp-socks
+aiogram>=3.0.0
 beautifulsoup4
 requests
+urllib3
