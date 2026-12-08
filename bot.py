@@ -328,7 +328,6 @@ async def render_schedule(target_date, entity, is_teacher=False):
         types.InlineKeyboardButton(text="Обновить", callback_data=f"refresh:{entity_encoded}")
     )
     
-    notif_text = "Уведомления: Вкл" if entity == "notif_on" else "Настроить уведомления"
     builder.row(types.InlineKeyboardButton(text="Настроить уведомления", callback_data="toggle_notif"))
 
     return text, builder.as_markup()
@@ -413,10 +412,11 @@ async def handle_teach_select(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("date:"))
 async def handle_date_select(call: CallbackQuery):
-    _, date_str, entity_encoded = call.data.split(":")
+    # ИСПРАВЛЕНО: maxsplit=2, чтобы не ломалось на g: или t:
+    _, date_str, entity_encoded = call.data.split(":", 2)
     target_date = datetime.strptime(date_str, "%Y-%m-%d")
     is_teacher = entity_encoded.startswith("t:")
-    entity = entity_encoded.split(":")[1]
+    entity = entity_encoded.split(":", 1)[1]
     
     text, markup = await render_schedule(target_date, entity, is_teacher)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
@@ -424,7 +424,8 @@ async def handle_date_select(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("cal:"))
 async def handle_calendar(call: CallbackQuery):
-    _, year, month, entity_encoded = call.data.split(":")
+    # ИСПРАВЛЕНО: maxsplit=3
+    _, year, month, entity_encoded = call.data.split(":", 3)
     text, markup = await render_calendar(int(year), int(month), entity_encoded)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     await call.answer()
@@ -462,10 +463,10 @@ async def handle_refresh(call: CallbackQuery):
     # Запускаем в фоне, чтобы не вешать интерфейс
     asyncio.create_task(update_cache(notify=False))
     
-    # Сразу показываем, что кнопка нажата
-    entity_encoded = call.data.split(":")[1]
+    # ИСПРАВЛЕНО: maxsplit=1
+    entity_encoded = call.data.split(":", 1)[1]
     is_teacher = entity_encoded.startswith("t:")
-    entity = entity_encoded.split(":")[1]
+    entity = entity_encoded.split(":", 1)[1]
     today = datetime.now()
     
     # Ждем 2 секунды, чтобы юзер увидел, что процесс пошел
