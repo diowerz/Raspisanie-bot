@@ -38,9 +38,9 @@ SUBSCRIBERS = set()
 LAST_NOTIF_MSG = {}
 
 # --- ПЕРЕМЕННЫЕ ДЛЯ ЗАЩИТЫ ОТ БАНА ---
-LAST_GLOBAL_UPDATE = 0  # Время последнего успешного обновления кэша
-IS_UPDATING = False     # Флаг: идет ли сейчас процесс обновления
-UPDATE_LOCK = asyncio.Lock() # Блокировка для предотвращения одновременных запросов
+LAST_GLOBAL_UPDATE = 0
+IS_UPDATING = False
+UPDATE_LOCK = asyncio.Lock()
 
 def fmt_cabinet(cab: str) -> str:
     if not cab: return ""
@@ -185,9 +185,25 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
     final=[]
     for base,grp in grouped.items():
         grp.sort(key=lambda x:x['start_time'])
-        for i,les in enumerate(grp):
+        
+        # Объединение подгрупп
+        merged = []
+        for item in grp:
+            match = next((m for m in merged if m['subject'] == item['subject'] and m['start_time'] == item['start_time']), None)
+            if match:
+                if item.get('teacher') and item['teacher'] != match.get('teacher'):
+                    match['teacher'] = f"{match['teacher']} / {item['teacher']}" if match.get('teacher') else item['teacher']
+                if item.get('cabinet') and item['cabinet'] != match.get('cabinet'):
+                    match['cabinet'] = f"{match['cabinet']} / {item['cabinet']}" if match.get('cabinet') else item['cabinet']
+                if item.get('group') and item['group'] != match.get('group'):
+                    match['group'] = f"{match['group']} / {item['group']}" if match.get('group') else item['group']
+            else:
+                merged.append(item)
+                
+        for i,les in enumerate(merged):
             les['display_num']=str(base) if i==0 else f"{base}.5" if i==1 else f"{base}.75" if i==2 else f"{base}.{i}"
             final.append(les)
+            
     final.sort(key=lambda x:(x['pair_num'],x['start_time']))
     return final
 
@@ -201,7 +217,7 @@ async def get_schedule_for_date(target_date, entity, is_teacher=False):
 async def update_cache(notify=False):
     global LAST_GLOBAL_UPDATE, IS_UPDATING
     async with UPDATE_LOCK:
-        if IS_UPDATING: return # Защита от дурака
+        if IS_UPDATING: return
         IS_UPDATING = True
         logging.info("Обновление всего кэша...")
         SCHEDULE_CACHE.clear()
@@ -242,18 +258,25 @@ async def update_cache(notify=False):
                         try: await bot.delete_message(user_id, LAST_NOTIF_MSG[user_id])
                         except: pass
                     
-                    msg = await bot.send_message(
-                        user_id, 
-                        "Появилось новое расписание!\nНажми /start, чтобы посмотреть.", 
-                        parse_mode="HTML"
-                    )
+                    msg = await bot.send_message(user_id, "Появилось новое расписание!\nНажми /start, чтобы посмотреть.", parse_mode="HTML")
                     LAST_NOTIF_MSG[user_id] = msg.message_id
                     await asyncio.sleep(0.05)
                 except Exception:
                     pass
 
+# --- ФУНКЦИЯ УМНОГО СТАРТА ---
+async def get_actual_start_date(entity, is_teacher=False):
+    today = datetime.now()
+    lessons = await get_schedule_for_date(today, entity, is_teacher)
+    now_time = today.time()
+    
+    if lessons and any(les['end_time'] > now_time for les in lessons):
+        return today
+        
+    return today + timedelta(days=1)
+
 # --- РЕНДЕР ---
-async def render_schedule(target_date, entity, is_teacher=False):
+async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
     lessons = await get_schedule_for_date(target_date, entity, is_teacher)
     
     months = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"]
@@ -303,7 +326,8 @@ async def render_schedule(target_date, entity, is_teacher=False):
     
     row_groups = []
     for g in GROUPS:
-        btn_text = f"✅ {g}" if (g == entity and not is_teacher) else g
+        # Заменил галочку на квадратные скобки
+        btn_text = f"[ {g} ]" if (g == entity and not is_teacher) else g
         row_groups.append(types.InlineKeyboardButton(text=btn_text, callback_data=f"grp:{g}"))
     builder.row(*row_groups)
     
@@ -315,6 +339,7 @@ async def render_schedule(target_date, entity, is_teacher=False):
     entity_encoded = f"t:{entity}" if is_teacher else f"g:{entity}"
     prev_date = (target_date - timedelta(days=1)).strftime("%Y-%m-%d")
     next_date = (target_date + timedelta(days=1)).strftime("%Y-%m-%d")
+    cur_date = target_date.strftime("%Y-%m-%d")
     
     builder.row(
         types.InlineKeyboardButton(text="Вчера", callback_data=f"date:{prev_date}:{entity_encoded}"),
@@ -328,7 +353,10 @@ async def render_schedule(target_date, entity, is_teacher=False):
         types.InlineKeyboardButton(text="Обновить", callback_data=f"refresh:{entity_encoded}")
     )
     
-    builder.row(types.InlineKeyboardButton(text="Настроить уведомления", callback_data="toggle_notif"))
+    # Убрал колокольчики, оставил строгий текст в скобках
+    is_subscribed = user_id in SUBSCRIBERS if user_id else False
+    notif_text = "Уведомления: [Вкл]" if is_subscribed else "Уведомления: [Выкл]"
+    builder.row(types.InlineKeyboardButton(text=notif_text, callback_data=f"toggle:{cur_date}:{entity_encoded}"))
 
     return text, builder.as_markup()
 
@@ -380,9 +408,12 @@ async def render_list_menu(entities, type_prefix, is_teacher):
 
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
-    SUBSCRIBERS.add(message.from_user.id)
-    today = datetime.now()
-    text, markup = await render_schedule(today, GROUPS[0], False)
+    user_id = message.from_user.id
+    SUBSCRIBERS.add(user_id)
+    
+    actual_date = await get_actual_start_date(GROUPS[0], False)
+    
+    text, markup = await render_schedule(actual_date, GROUPS[0], False, user_id=user_id)
     await message.answer(text, reply_markup=markup, parse_mode="HTML")
 
 @dp.message(F.chat.id == SIGNAL_CHAT_ID, F.text.contains("#ipek_update"))
@@ -398,7 +429,7 @@ async def ignore_cb(call: CallbackQuery):
 async def handle_group_select(call: CallbackQuery):
     group = call.data.split(":")[1]
     today = datetime.now()
-    text, markup = await render_schedule(today, group, False)
+    text, markup = await render_schedule(today, group, False, user_id=call.from_user.id)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     await call.answer()
 
@@ -406,25 +437,23 @@ async def handle_group_select(call: CallbackQuery):
 async def handle_teach_select(call: CallbackQuery):
     teach = call.data.split(":")[1]
     today = datetime.now()
-    text, markup = await render_schedule(today, teach, True)
+    text, markup = await render_schedule(today, teach, True, user_id=call.from_user.id)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     await call.answer()
 
 @dp.callback_query(F.data.startswith("date:"))
 async def handle_date_select(call: CallbackQuery):
-    # ИСПРАВЛЕНО: maxsplit=2, чтобы не ломалось на g: или t:
     _, date_str, entity_encoded = call.data.split(":", 2)
     target_date = datetime.strptime(date_str, "%Y-%m-%d")
     is_teacher = entity_encoded.startswith("t:")
     entity = entity_encoded.split(":", 1)[1]
     
-    text, markup = await render_schedule(target_date, entity, is_teacher)
+    text, markup = await render_schedule(target_date, entity, is_teacher, user_id=call.from_user.id)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     await call.answer()
 
 @dp.callback_query(F.data.startswith("cal:"))
 async def handle_calendar(call: CallbackQuery):
-    # ИСПРАВЛЕНО: maxsplit=3
     _, year, month, entity_encoded = call.data.split(":", 3)
     text, markup = await render_calendar(int(year), int(month), entity_encoded)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
@@ -446,45 +475,47 @@ async def handle_list_teach(call: CallbackQuery):
 async def handle_refresh(call: CallbackQuery):
     global LAST_GLOBAL_UPDATE, IS_UPDATING
     
-    # 1. Если прямо сейчас уже идет обновление (кто-то другой нажал)
     if IS_UPDATING:
         await call.answer("Обновление уже идет, подожди...", show_alert=True)
         return
         
-    # 2. Если кэш обновлялся менее 5 минут назад
     if time.time() - LAST_GLOBAL_UPDATE < 300:
         wait_mins = int((300 - (time.time() - LAST_GLOBAL_UPDATE)) / 60) + 1
         await call.answer(f"Кэш актуален (обновлен недавно). Следующее через {wait_mins} мин.", show_alert=True)
         return
         
-    # 3. Запускаем полное обновление (без уведомлений для всех)
     await call.answer("Запускаю глобальное обновление...")
-    
-    # Запускаем в фоне, чтобы не вешать интерфейс
     asyncio.create_task(update_cache(notify=False))
     
-    # ИСПРАВЛЕНО: maxsplit=1
     entity_encoded = call.data.split(":", 1)[1]
     is_teacher = entity_encoded.startswith("t:")
     entity = entity_encoded.split(":", 1)[1]
-    today = datetime.now()
     
-    # Ждем 2 секунды, чтобы юзер увидел, что процесс пошел
+    actual_date = await get_actual_start_date(entity, is_teacher)
+    
     await asyncio.sleep(2)
     
-    # Показываем результат (данные подтянутся из кэша как только он обновится, но для начала показываем старое)
-    text, markup = await render_schedule(today, entity, is_teacher)
+    text, markup = await render_schedule(actual_date, entity, is_teacher, user_id=call.from_user.id)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
 
-@dp.callback_query(F.data == "toggle_notif")
+@dp.callback_query(F.data.startswith("toggle:"))
 async def handle_toggle_notif(call: CallbackQuery):
     user_id = call.from_user.id
+    
     if user_id in SUBSCRIBERS:
         SUBSCRIBERS.remove(user_id)
         await call.answer("Вы отписались от уведомлений", show_alert=True)
     else:
         SUBSCRIBERS.add(user_id)
         await call.answer("Вы подписались на уведомления", show_alert=True)
+        
+    _, date_str, entity_encoded = call.data.split(":", 2)
+    target_date = datetime.strptime(date_str, "%Y-%m-%d")
+    is_teacher = entity_encoded.startswith("t:")
+    entity = entity_encoded.split(":", 1)[1]
+    
+    text, markup = await render_schedule(target_date, entity, is_teacher, user_id=user_id)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
 
 async def main():
     logging.info("Бот запущен. Загружаю кэш...")
