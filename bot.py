@@ -26,9 +26,10 @@ HEADERS = {
 PROXY_URL = "socks5h://gzvzPo:ewKq1V@95.181.157.71:8000"
 PROXIES = {"http": PROXY_URL, "https": PROXY_URL}
 
+# Первые две группы будут на главном экране, остальные - в кнопке "Все группы"
 GROUPS = ["И-26-1", "С-26-1", "И-26-3", "М-26-1", "О-26-1"]
 
-# СПИСОК ТОЛЬКО С ФАМИЛИЯМИ (Исправлен Феденев)
+# СПИСОК ТОЛЬКО С ФАМИЛИЯМИ
 TEACHERS = [
     "Волкова", "Гончаренко", "Ефремова", "Михайлова",
     "Кузнецова", "Перевозчиков", "Рахимьянова", "Созонова",
@@ -48,7 +49,6 @@ SCHEDULE_CACHE = {}
 SUBSCRIBERS = set()
 LAST_NOTIF_MSG = {}
 
-# Для отслеживания активных сообщений (чтобы их можно было редактировать)
 ACTIVE_MESSAGES = {}
 BELL_TIMES = set()
 
@@ -288,7 +288,6 @@ async def update_cache(notify=False):
         return has_changes
 
 async def update_targeted_cache(entities_to_update):
-    """Точечное обновление только того, что сейчас открыто у пользователей"""
     global LAST_GLOBAL_UPDATE, BELL_TIMES
     
     updated_any = False
@@ -313,7 +312,6 @@ async def update_targeted_cache(entities_to_update):
     return updated_any
 
 async def get_actual_start_date(entity, is_teacher=False):
-    """Возвращает сегодняшнюю дату, если пары еще не закончились, иначе завтрашнюю"""
     today = now_samara()
     lessons = await get_schedule_for_date(today, entity, is_teacher)
     now_time = today.time()
@@ -338,7 +336,6 @@ async def send_notifications():
             pass
 
 async def refresh_active_messages():
-    """Перерисовывает все сообщения, которые сейчас открыты у пользователей"""
     for user_id, data in list(ACTIVE_MESSAGES.items()):
         try:
             text, markup = await render_schedule(
@@ -437,15 +434,17 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
 
     builder = InlineKeyboardBuilder()
     
+    # --- ИЗМЕНЕНИЕ: Только первые две группы на главном экране ---
     row_groups = []
-    for g in GROUPS:
+    for g in GROUPS[:2]: # Берем только первые две
         btn_text = f"[ {g} ]" if (g == entity and not is_teacher) else g
         row_groups.append(types.InlineKeyboardButton(text=btn_text, callback_data=f"grp:{g}"))
     
-    for i in range(0, len(row_groups), 2):
-        builder.row(*row_groups[i:i+2])
+    builder.row(*row_groups)
     
+    # Кнопки "Все группы" и "Все преподаватели"
     builder.row(
+        types.InlineKeyboardButton(text="Все группы", callback_data="list_grp"),
         types.InlineKeyboardButton(text="Все преподаватели", callback_data="list_teach")
     )
     
@@ -583,7 +582,6 @@ async def handle_date_select(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("actual:"))
 async def handle_actual_date(call: CallbackQuery):
-    # ИСПРАВЛЕНО: принудительно возвращаем на первую группу (И-26-1)
     entity = GROUPS[0]
     is_teacher = False
     
@@ -601,6 +599,12 @@ async def handle_actual_date(call: CallbackQuery):
 async def handle_calendar(call: CallbackQuery):
     _, year, month, entity_encoded = call.data.split(":", 3)
     text, markup = await render_calendar(int(year), int(month), entity_encoded)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await call.answer()
+
+@dp.callback_query(F.data == "list_grp")
+async def handle_list_grp(call: CallbackQuery):
+    text, markup = await render_list_menu(GROUPS, "grp", False)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     await call.answer()
 
