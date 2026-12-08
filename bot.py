@@ -27,7 +27,15 @@ PROXY_URL = "socks5h://gzvzPo:ewKq1V@95.181.157.71:8000"
 PROXIES = {"http": PROXY_URL, "https": PROXY_URL}
 
 GROUPS = ["И-26-1", "С-26-1", "И-26-3", "М-26-1", "О-26-1"]
-TEACHERS = ["Созонова", "Ефремова", "Шагиева"]
+
+# СПИСОК ТОЛЬКО С ФАМИЛИЯМИ (Исправлен Феденев)
+TEACHERS = [
+    "Волкова", "Гончаренко", "Ефремова", "Михайлова",
+    "Кузнецова", "Перевозчиков", "Рахимьянова", "Созонова",
+    "Феденев", "Шахова", "Шкляева", "Шагиева",
+    "Соковикова"
+]
+
 SIGNAL_CHAT_ID = -1004361834522
 
 SAMARA_TZ = ZoneInfo("Europe/Samara")
@@ -41,7 +49,6 @@ SUBSCRIBERS = set()
 LAST_NOTIF_MSG = {}
 
 # Для отслеживания активных сообщений (чтобы их можно было редактировать)
-# Формат: {user_id: {'msg_id': int, 'entity': str, 'is_teacher': bool, 'date_str': str}}
 ACTIVE_MESSAGES = {}
 BELL_TIMES = set()
 
@@ -285,8 +292,6 @@ async def update_targeted_cache(entities_to_update):
     global LAST_GLOBAL_UPDATE, BELL_TIMES
     
     updated_any = False
-    today_str = now_samara().strftime("%Y-%m-%d")
-    tomorrow_str = (now_samara() + timedelta(days=1)).strftime("%Y-%m-%d")
     
     for entity, is_teacher, date_str in entities_to_update:
         date_obj = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
@@ -356,32 +361,26 @@ async def background_scheduler():
             now = now_samara()
             current_time_str = now.strftime("%H:%M")
             
-            # Если время совпало со звонком или наступил новый час
             if current_time_str in BELL_TIMES or now.minute == 0:
                 logging.info(f"Сработал триггер в {current_time_str}. Обновляю активные сообщения...")
                 
-                # 1. Собираем уникальные сущности из открытых сообщений
                 unique_targets = set()
                 for data in ACTIVE_MESSAGES.values():
                     unique_targets.add((data['entity'], data['is_teacher'], data['date_str']))
                 
-                # 2. Делаем точечные запросы (только то, что открыто)
                 has_changes = False
                 if unique_targets:
                     has_changes = await update_targeted_cache(unique_targets)
                 
-                # 3. Если есть реальные изменения — шлем уведомление
                 if has_changes:
                     await send_notifications()
                 
-                # 4. В любом случае перерисовываем открытые сообщения (чтобы обновить статусы и время)
                 if ACTIVE_MESSAGES:
                     await refresh_active_messages()
                 
-                # Ждем минуту, чтобы не спамить внутри одной минуты
                 await asyncio.sleep(60)
             else:
-                await asyncio.sleep(15) # Проверяем каждые 15 секунд
+                await asyncio.sleep(15)
         except Exception as e:
             logging.error(f"Ошибка в планировщике: {e}")
             await asyncio.sleep(30)
@@ -417,7 +416,9 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
             
             info_lines = []
             if is_teacher:
-                if les.get('group'): info_lines.append(f"гр. {les['group']}")
+                if les.get('group'): 
+                    # Убрали "гр." как ты просил
+                    info_lines.append(les['group'])
             else:
                 if les.get('teacher'): info_lines.append(les['teacher'])
                 
@@ -426,7 +427,6 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
             if les.get('is_distance'): 
                 info_lines.append("дист.")
             
-            # Оборачиваем каждую строку (препода и кабинет) в курсив
             info_str = "\n".join([f"<i>{x}</i>" for x in info_lines if x])
             
             text += f"{status} <b>{les['display_num']} пара</b> | {time_str}\n"
