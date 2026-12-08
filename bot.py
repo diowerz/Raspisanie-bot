@@ -4,6 +4,7 @@ import asyncio
 import os
 import calendar
 import time
+import json
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from urllib.parse import quote
@@ -14,6 +15,7 @@ from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.types import CallbackQuery
+from aiogram.exceptions import TelegramBadRequest
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -26,7 +28,7 @@ HEADERS = {
 PROXY_URL = "socks5h://gzvzPo:ewKq1V@95.181.157.71:8000"
 PROXIES = {"http": PROXY_URL, "https": PROXY_URL}
 
-# Первые две группы будут на главном экране, остальные - в кнопке "Все группы"
+# Первые две группы на главном, остальные в "Все группы"
 GROUPS = ["И-26-1", "С-26-1", "И-26-3", "М-26-1", "О-26-1"]
 
 # СПИСОК ТОЛЬКО С ФАМИЛИЯМИ
@@ -49,6 +51,7 @@ SCHEDULE_CACHE = {}
 SUBSCRIBERS = set()
 LAST_NOTIF_MSG = {}
 
+# Для отслеживания активных сообщений
 ACTIVE_MESSAGES = {}
 BELL_TIMES = set()
 
@@ -56,6 +59,36 @@ LAST_GLOBAL_UPDATE = 0
 IS_UPDATING = False
 UPDATE_LOCK = asyncio.Lock()
 
+# --- СОХРАНЕНИЕ СОСТОЯНИЯ ---
+DATA_DIR = os.getenv('DATA_DIR', '/app/data')
+MESSAGES_FILE = os.path.join(DATA_DIR, 'active_messages.json')
+
+def load_state():
+    global ACTIVE_MESSAGES, SUBSCRIBERS
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        if os.path.exists(MESSAGES_FILE):
+            with open(MESSAGES_FILE, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+                ACTIVE_MESSAGES = {int(k): v for k, v in data.get('messages', {}).items()}
+                SUBSCRIBERS = set(data.get('subscribers', []))
+            logging.info(f"Загружено состояние: {len(ACTIVE_MESSAGES)} сообщений, {len(SUBSCRIBERS)} подписчиков.")
+    except Exception as e:
+        logging.error(f"Ошибка при загрузке состояния: {e}")
+
+def save_state():
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        data = {
+            'messages': {str(k): v for k, v in ACTIVE_MESSAGES.items()},
+            'subscribers': list(SUBSCRIBERS)
+        }
+        with open(MESSAGES_FILE, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        logging.error(f"Ошибка при сохранении состояния: {e}")
+
+# --- ВСПОМОГАТЕЛЬНЫЕ ---
 def now_samara():
     return datetime.now(SAMARA_TZ)
 
@@ -336,6 +369,7 @@ async def send_notifications():
             pass
 
 async def refresh_active_messages():
+    """Перерисовывает все сообщения, которые сейчас открыты у пользователей, или отправляет новые, если старым >48ч"""
     for user_id, data in list(ACTIVE_MESSAGES.items()):
         try:
             text, markup = await render_schedule(
@@ -346,8 +380,19 @@ async def refresh_active_messages():
                 text=text, chat_id=user_id, message_id=data['msg_id'],
                 reply_markup=markup, parse_mode="HTML"
             )
+        except TelegramBadRequest as e:
+            if "message to edit not found" in e.message or "message can't be edited" in e.message:
+                try:
+                    msg = await bot.send_message(user_id, text, reply_markup=markup, parse_mode="HTML")
+                    ACTIVE_MESSAGES[user_id]['msg_id'] = msg.message_id
+                    save_state()
+                    logging.info(f"Сообщение для {user_id} было старше 48ч. Отправлено новое.")
+                except Exception as send_err:
+                    logging.error(f"Не удалось отправить новое сообщение: {send_err}")
+            else:
+                logging.error(f"Ошибка при редактировании: {e}")
         except Exception as e:
-            pass
+            logging.error(f"Ошибка при обновлении сообщения {user_id}: {e}")
 
 async def background_scheduler():
     logging.info("Планировщик звонков и ежечасного обновления запущен.")
@@ -434,15 +479,13 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
 
     builder = InlineKeyboardBuilder()
     
-    # --- ИЗМЕНЕНИЕ: Только первые две группы на главном экране ---
     row_groups = []
-    for g in GROUPS[:2]: # Берем только первые две
+    for g in GROUPS[:2]:
         btn_text = f"[ {g} ]" if (g == entity and not is_teacher) else g
         row_groups.append(types.InlineKeyboardButton(text=btn_text, callback_data=f"grp:{g}"))
     
     builder.row(*row_groups)
     
-    # Кнопки "Все группы" и "Все преподаватели"
     builder.row(
         types.InlineKeyboardButton(text="Все группы", callback_data="list_grp"),
         types.InlineKeyboardButton(text="Все преподаватели", callback_data="list_teach")
@@ -531,6 +574,7 @@ async def cmd_start(message: types.Message):
         'is_teacher': False,
         'date_str': actual_date.strftime("%Y-%m-%d")
     }
+    save_state()
 
 @dp.message(F.chat.id == SIGNAL_CHAT_ID, F.text.contains("#ipek_update"))
 async def handle_signal(message: types.Message):
@@ -551,6 +595,7 @@ async def handle_group_select(call: CallbackQuery):
     ACTIVE_MESSAGES[call.from_user.id] = {
         'msg_id': call.message.message_id, 'entity': group, 'is_teacher': False, 'date_str': today.strftime("%Y-%m-%d")
     }
+    save_state()
     await call.answer()
 
 @dp.callback_query(F.data.startswith("teach:"))
@@ -563,6 +608,7 @@ async def handle_teach_select(call: CallbackQuery):
     ACTIVE_MESSAGES[call.from_user.id] = {
         'msg_id': call.message.message_id, 'entity': teach, 'is_teacher': True, 'date_str': today.strftime("%Y-%m-%d")
     }
+    save_state()
     await call.answer()
 
 @dp.callback_query(F.data.startswith("date:"))
@@ -578,6 +624,7 @@ async def handle_date_select(call: CallbackQuery):
     ACTIVE_MESSAGES[call.from_user.id] = {
         'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher, 'date_str': date_str
     }
+    save_state()
     await call.answer()
 
 @dp.callback_query(F.data.startswith("actual:"))
@@ -593,6 +640,7 @@ async def handle_actual_date(call: CallbackQuery):
     ACTIVE_MESSAGES[call.from_user.id] = {
         'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher, 'date_str': actual_date.strftime("%Y-%m-%d")
     }
+    save_state()
     await call.answer()
 
 @dp.callback_query(F.data.startswith("cal:"))
@@ -643,6 +691,7 @@ async def handle_refresh(call: CallbackQuery):
     ACTIVE_MESSAGES[call.from_user.id] = {
         'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher, 'date_str': actual_date.strftime("%Y-%m-%d")
     }
+    save_state()
 
 @dp.callback_query(F.data.startswith("toggle:"))
 async def handle_toggle_notif(call: CallbackQuery):
@@ -662,9 +711,11 @@ async def handle_toggle_notif(call: CallbackQuery):
     
     text, markup = await render_schedule(target_date, entity, is_teacher, user_id=user_id)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    save_state()
 
 async def main():
     logging.info("Бот запущен. Загружаю кэш...")
+    load_state()  # <-- Восстанавливаем сообщения при старте
     await update_cache(notify=False)
     
     asyncio.create_task(background_scheduler())
