@@ -1,15 +1,16 @@
 import logging
 import re
 import asyncio
+import os
 from datetime import datetime, timedelta
 from bs4 import BeautifulSoup
 import requests
 import urllib3
-import os
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.types import CallbackQuery
+from aiogram.exceptions import TelegramBadRequest
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -19,18 +20,26 @@ BASE_URL = "https://www.pilot-ipek.ru"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
 }
-# Твой прокси
+# Твой прокси (socks5h для правильного резолва)
 PROXY_URL = "socks5h://gzvzPo:ewKq1V@95.181.157.71:8000"
 PROXIES = {"http": PROXY_URL, "https": PROXY_URL}
 
-# Твой список групп
 GROUPS = ["И-26-1", "С-26-1"]
+SIGNAL_CHAT_ID = -1004361834522 # Твой ID группы с сигналом #ipek_update
 
 logging.basicConfig(level=logging.INFO)
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-# --- ЛОГИКА ПАРСИНГА ---
+# --- ГЛОБАЛЬНЫЙ КЭШ И УВЕДОМЛЕНИЯ ---
+# Формат: {("И-26-1", "2026-12-08"): [список пар]}
+SCHEDULE_CACHE = {}
+# Пользователи, которым нужно присылать уведомления
+SUBSCRIBERS = set()
+# {user_id: message_id} для удаления старых уведомлений
+LAST_NOTIF_MSG = {}
+
+# --- ПАРСИНГ ---
 def fmt_cabinet(cab: str) -> str:
     if not cab: return ""
     c_low = cab.lower()
@@ -43,8 +52,7 @@ def fmt_cabinet(cab: str) -> str:
 def _normalize_group(s: str) -> str:
     return re.sub(r'[^a-zA-Zа-яА-Я0-9]', '', s).lower().replace('ё', 'е')
 
-def get_day_data(d, group_name):
-    """Синхронный парсер, вызываемый в отдельном потоке"""
+def fetch_day_data_sync(d, group_name):
     date_str = d.strftime("%Y-%m-%d")
     url = f"{BASE_URL}/rasp/?d={date_str}"
     
@@ -52,12 +60,11 @@ def get_day_data(d, group_name):
         r = requests.get(url, headers=HEADERS, timeout=15, proxies=PROXIES, verify=False)
         r.encoding = "utf-8"
         if r.status_code in (403, 429) or r.status_code >= 500: return []
-        html_text = r.text
     except Exception as e:
         logging.error(f"Proxy/Net error: {e}")
-        return None
+        return []
 
-    soup = BeautifulSoup(html_text, "html.parser")
+    soup = BeautifulSoup(r.text, "html.parser")
     target_group = _normalize_group(group_name)
     group_card = None
     for c in soup.find_all("section", class_="card"):
@@ -109,7 +116,6 @@ def get_day_data(d, group_name):
             flush()
 
         if len(slot_items) > 0:
-            # ЖЕСТКАЯ ЛОГИКА С РАЗГОВОРАМИ
             razg_item = None
             other_items = []
             for item in slot_items:
@@ -155,7 +161,6 @@ def get_day_data(d, group_name):
                     "cabinet": item["cabinet"], "is_distance": is_dist
                 })
 
-    # Группировка и нумерация
     grouped={}
     for les in raw_lessons: grouped.setdefault(les['pair_num'],[]).append(les)
     final=[]
@@ -167,20 +172,61 @@ def get_day_data(d, group_name):
     final.sort(key=lambda x:(x['pair_num'],x['start_time']))
     return final
 
-# --- ГЕНЕРАЦИЯ ТЕКСТА И КНОПОК ---
-async def render_schedule(target_date, group_name):
-    lessons = await asyncio.to_thread(get_day_data, target_date, group_name)
+# --- ОБНОВЛЕНИЕ КЭША И РАССЫЛКА ---
+async def update_cache_and_notify():
+    logging.info("🔄 Начинаю обновление кэша...")
+    SCHEDULE_CACHE.clear()
     
-    # Красивая дата
+    # Загружаем расписание на неделю вперед для всех групп
+    tasks = []
+    for group in GROUPS:
+        for i in range(7):
+            date = datetime.now() + timedelta(days=i)
+            tasks.append(asyncio.to_thread(fetch_day_data_sync, date, group))
+    
+    results = await asyncio.gather(*tasks)
+    
+    idx = 0
+    for group in GROUPS:
+        for i in range(7):
+            date = datetime.now() + timedelta(days=i)
+            key = (group, date.strftime("%Y-%m-%d"))
+            SCHEDULE_CACHE[key] = results[idx]
+            idx += 1
+
+    logging.info("✅ Кэш обновлен. Рассылаю уведомления...")
+
+    # Рассылка уведомлений
+    for user_id in list(SUBSCRIBERS):
+        try:
+            # Удаляем старое уведомление, если оно было
+            if user_id in LAST_NOTIF_MSG:
+                try: await bot.delete_message(user_id, LAST_NOTIF_MSG[user_id])
+                except: pass
+            
+            # Отправляем новое
+            msg = await bot.send_message(
+                user_id, 
+                "🔔 <b>Появилось новое расписание!</b>\nНажми /start, чтобы посмотреть.", 
+                parse_mode="HTML"
+            )
+            LAST_NOTIF_MSG[user_id] = msg.message_id
+            await asyncio.sleep(0.05) # Защита от флуда
+        except Exception as e:
+            logging.error(f"Не смог отправить уведомление {user_id}: {e}")
+
+# --- ГЕНЕРАЦИЯ ТЕКСТА ---
+def render_schedule_text(target_date, group_name):
+    key = (group_name, target_date.strftime("%Y-%m-%d"))
+    lessons = SCHEDULE_CACHE.get(key, [])
+    
     months = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"]
     days = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
     date_str = f"{target_date.day} {months[target_date.month-1]} ({days[target_date.weekday()]})"
     
     header = f"📅 <b>Расписание на {date_str}</b>\n👥 <b>Группа:</b> {group_name}\n\n"
     
-    if lessons is None:
-        text = header + "❌ <b>Ошибка сети.</b> Проверьте прокси или доступность сайта."
-    elif not lessons:
+    if not lessons:
         text = header + "🎉 <b>Занятий нет</b>"
     else:
         text = header
@@ -192,55 +238,31 @@ async def render_schedule(target_date, group_name):
             ip = is_past_day or (is_today and les['end_time'] <= now_time)
             iw = is_today and les['start_time'] <= now_time < les['end_time']
             
-            if is_now := iw: status = "🟢" # Идет сейчас
-            elif ip: status = "🔴" # Прошла
-            else: status = "⚪" # Будет
-            
+            status = "🟢" if iw else "🔴" if ip else "⚪"
             time_str = f"{les['start_time'].strftime('%H:%M')} - {les['end_time'].strftime('%H:%M')}"
             
-            # Форматирование предметов
             subj_parts = []
-            if 'items' in les: # Мульти-пара
-                items = les['items']
-                if len(items) > 1:
-                    for it in items:
-                        info = [fmt_cabinet(it.get('cabinet'))]
-                        if it.get('teacher'): info.append(it['teacher'])
-                        if les.get('is_distance'): info.append("дист.")
-                        info_str = ", ".join([x for x in info if x])
-                        subj_parts.append(f"• <b>{it['subject']}</b> ({info_str})")
-                    subj_str = "\n".join(subj_parts)
-                else:
-                    it = items[0]
-                    info = [fmt_cabinet(it.get('cabinet'))]
-                    if it.get('teacher'): info.append(it['teacher'])
-                    if les.get('is_distance'): info.append("дист.")
-                    info_str = ", ".join([x for x in info if x])
-                    subj_str = f"<b>{it['subject']}</b> ({info_str})"
-            else:
-                info = [fmt_cabinet(les.get('cabinet'))]
-                if les.get('teacher'): info.append(les['teacher'])
-                if les.get('is_distance'): info.append("дист.")
-                info_str = ", ".join([x for x in info if x])
-                subj_str = f"<b>{les['subject']}</b> ({info_str})"
+            # В кэше мы не храним 'items', так как парсер раскладывает их плоско
+            info = [fmt_cabinet(les.get('cabinet'))]
+            if les.get('teacher'): info.append(les['teacher'])
+            if les.get('is_distance'): info.append("дист.")
+            info_str = ", ".join([x for x in info if x])
+            subj_str = f"<b>{les['subject']}</b> ({info_str})"
 
             if iw:
                 text += f"{status} <b>{les['display_num']} пара</b> | <code>{time_str}</code>\n{subj_str}\n\n"
             else:
                 text += f"{status} <b>{les['display_num']} пара</b> | {time_str}\n{subj_str}\n\n"
-
-    # --- КЛАВИАТУРА ---
+                
+    # Клавиатура
     builder = InlineKeyboardBuilder()
     
-    # 1. Ряд групп
     row_groups = []
     for g in GROUPS:
-        # Активную группу помечаем галочкой
         btn_text = f"✅ {g}" if g == group_name else g
         row_groups.append(types.InlineKeyboardButton(text=btn_text, callback_data=f"grp:{g}"))
     builder.row(*row_groups)
     
-    # 2. Ряд дат (Вчера, Сегодня, Завтра)
     prev_date = (target_date - timedelta(days=1)).strftime("%Y-%m-%d")
     next_date = (target_date + timedelta(days=1)).strftime("%Y-%m-%d")
     today_date = datetime.now().strftime("%Y-%m-%d")
@@ -251,7 +273,6 @@ async def render_schedule(target_date, group_name):
         types.InlineKeyboardButton(text="Завтра ➡️", callback_data=f"date:{next_date}:{group_name}")
     )
     
-    # 3. Кнопка сброса (возврат на сегодня)
     builder.row(types.InlineKeyboardButton(text="🔄 Сбросить на сегодня", callback_data=f"reset:{group_name}"))
 
     return text, builder.as_markup()
@@ -260,19 +281,21 @@ async def render_schedule(target_date, group_name):
 
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
+    SUBSCRIBERS.add(message.from_user.id) # Добавляем в подписчики
     today = datetime.now()
-    default_group = GROUPS[0]
-    
-    text, markup = await render_schedule(today, default_group)
+    text, markup = render_schedule_text(today, GROUPS[0])
     await message.answer(text, reply_markup=markup, parse_mode="HTML")
+
+@dp.message(F.chat.id == SIGNAL_CHAT_ID, F.text.contains("#ipek_update"))
+async def handle_signal(message: types.Message):
+    await message.reply("🔄 Обновляю расписание, подождите...")
+    await update_cache_and_notify()
 
 @dp.callback_query(F.data.startswith("grp:"))
 async def handle_group_select(call: CallbackQuery):
     group = call.data.split(":")[1]
-    # При смене группы оставляем текущую дату (или можно сбрасывать на сегодня, но так удобнее)
-    # Но проще сбрасывать на сегодня
     today = datetime.now()
-    text, markup = await render_schedule(today, group)
+    text, markup = render_schedule_text(today, group)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     await call.answer(f"Выбрана группа {group}")
 
@@ -280,8 +303,7 @@ async def handle_group_select(call: CallbackQuery):
 async def handle_date_select(call: CallbackQuery):
     _, date_str, group = call.data.split(":")
     target_date = datetime.strptime(date_str, "%Y-%m-%d")
-    
-    text, markup = await render_schedule(target_date, group)
+    text, markup = render_schedule_text(target_date, group)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     await call.answer()
 
@@ -289,12 +311,13 @@ async def handle_date_select(call: CallbackQuery):
 async def handle_reset(call: CallbackQuery):
     group = call.data.split(":")[1]
     today = datetime.now()
-    text, markup = await render_schedule(today, group)
+    text, markup = render_schedule_text(today, group)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     await call.answer("Сброшено на сегодня")
 
 async def main():
-    logging.info("Бот запущен...")
+    logging.info("Бот запущен. Загружаю кэш...")
+    await update_cache_and_notify() # Загружаем кэш при старте
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
