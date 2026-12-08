@@ -417,7 +417,6 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
             info_lines = []
             if is_teacher:
                 if les.get('group'): 
-                    # Убрали "гр." как ты просил
                     info_lines.append(les['group'])
             else:
                 if les.get('teacher'): info_lines.append(les['teacher'])
@@ -584,9 +583,9 @@ async def handle_date_select(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("actual:"))
 async def handle_actual_date(call: CallbackQuery):
-    entity_encoded = call.data.split(":", 1)[1]
-    is_teacher = entity_encoded.startswith("t:")
-    entity = entity_encoded.split(":", 1)[1]
+    # ИСПРАВЛЕНО: принудительно возвращаем на первую группу (И-26-1)
+    entity = GROUPS[0]
+    is_teacher = False
     
     actual_date = await get_actual_start_date(entity, is_teacher)
     
