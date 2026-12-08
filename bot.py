@@ -10,12 +10,11 @@ from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.types import CallbackQuery
-from aiogram.exceptions import TelegramBadRequest
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # --- НАСТРОЙКИ ---
-BOT_TOKEN = os.environ.get("BOT_TOKEN") # Токен из переменных окружения хостинга
+BOT_TOKEN = os.environ.get("BOT_TOKEN")
 BASE_URL = "https://www.pilot-ipek.ru"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
@@ -25,21 +24,16 @@ PROXY_URL = "socks5h://gzvzPo:ewKq1V@95.181.157.71:8000"
 PROXIES = {"http": PROXY_URL, "https": PROXY_URL}
 
 GROUPS = ["И-26-1", "С-26-1"]
-SIGNAL_CHAT_ID = -1004361834522 # Твой ID группы с сигналом #ipek_update
+SIGNAL_CHAT_ID = -1004361834522
 
 logging.basicConfig(level=logging.INFO)
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-# --- ГЛОБАЛЬНЫЙ КЭШ И УВЕДОМЛЕНИЯ ---
-# Формат: {("И-26-1", "2026-12-08"): [список пар]}
 SCHEDULE_CACHE = {}
-# Пользователи, которым нужно присылать уведомления
 SUBSCRIBERS = set()
-# {user_id: message_id} для удаления старых уведомлений
 LAST_NOTIF_MSG = {}
 
-# --- ПАРСИНГ ---
 def fmt_cabinet(cab: str) -> str:
     if not cab: return ""
     c_low = cab.lower()
@@ -53,24 +47,33 @@ def _normalize_group(s: str) -> str:
     return re.sub(r'[^a-zA-Zа-яА-Я0-9]', '', s).lower().replace('ё', 'е')
 
 def fetch_day_data_sync(d, group_name):
+    """Возвращает (lessons, error_message)"""
     date_str = d.strftime("%Y-%m-%d")
     url = f"{BASE_URL}/rasp/?d={date_str}"
     
     try:
         r = requests.get(url, headers=HEADERS, timeout=15, proxies=PROXIES, verify=False)
         r.encoding = "utf-8"
-        if r.status_code in (403, 429) or r.status_code >= 500: return []
+        if r.status_code in (403, 429) or r.status_code >= 500:
+            return [], f"Сайт вернул ошибку HTTP {r.status_code}"
     except Exception as e:
-        logging.error(f"Proxy/Net error: {e}")
-        return []
+        return [], f"Ошибка сети/прокси: {str(e)[:50]}"
 
     soup = BeautifulSoup(r.text, "html.parser")
     target_group = _normalize_group(group_name)
     group_card = None
-    for c in soup.find_all("section", class_="card"):
-        if target_group in _normalize_group(c.get("data-n", "")): group_card = c; break
+    found_groups = []
     
-    if not group_card: return []
+    for c in soup.find_all("section", class_="card"):
+        data_n = c.get("data-n", "")
+        if data_n: found_groups.append(data_n)
+        if target_group in _normalize_group(data_n):
+            group_card = c
+            break
+    
+    if not group_card:
+        err_groups = ", ".join(found_groups[:10]) + ("..." if len(found_groups) > 10 else "")
+        return [], f"Группа '{group_name}' не найдена. На сайте есть: {err_groups}"
     
     raw_lessons = []
     for slot in group_card.find_all("div", class_="slot"):
@@ -170,14 +173,12 @@ def fetch_day_data_sync(d, group_name):
             les['display_num']=str(base) if i==0 else f"{base}.5" if i==1 else f"{base}.75" if i==2 else f"{base}.{i}"
             final.append(les)
     final.sort(key=lambda x:(x['pair_num'],x['start_time']))
-    return final
+    return final, None
 
-# --- ОБНОВЛЕНИЕ КЭША И РАССЫЛКА ---
 async def update_cache_and_notify():
     logging.info("🔄 Начинаю обновление кэша...")
     SCHEDULE_CACHE.clear()
     
-    # Загружаем расписание на неделю вперед для всех групп
     tasks = []
     for group in GROUPS:
         for i in range(7):
@@ -191,31 +192,28 @@ async def update_cache_and_notify():
         for i in range(7):
             date = datetime.now() + timedelta(days=i)
             key = (group, date.strftime("%Y-%m-%d"))
-            SCHEDULE_CACHE[key] = results[idx]
+            lessons, _ = results[idx]
+            SCHEDULE_CACHE[key] = lessons
             idx += 1
 
     logging.info("✅ Кэш обновлен. Рассылаю уведомления...")
 
-    # Рассылка уведомлений
     for user_id in list(SUBSCRIBERS):
         try:
-            # Удаляем старое уведомление, если оно было
             if user_id in LAST_NOTIF_MSG:
                 try: await bot.delete_message(user_id, LAST_NOTIF_MSG[user_id])
                 except: pass
             
-            # Отправляем новое
             msg = await bot.send_message(
                 user_id, 
                 "🔔 <b>Появилось новое расписание!</b>\nНажми /start, чтобы посмотреть.", 
                 parse_mode="HTML"
             )
             LAST_NOTIF_MSG[user_id] = msg.message_id
-            await asyncio.sleep(0.05) # Защита от флуда
+            await asyncio.sleep(0.05)
         except Exception as e:
             logging.error(f"Не смог отправить уведомление {user_id}: {e}")
 
-# --- ГЕНЕРАЦИЯ ТЕКСТА ---
 def render_schedule_text(target_date, group_name):
     key = (group_name, target_date.strftime("%Y-%m-%d"))
     lessons = SCHEDULE_CACHE.get(key, [])
@@ -241,8 +239,6 @@ def render_schedule_text(target_date, group_name):
             status = "🟢" if iw else "🔴" if ip else "⚪"
             time_str = f"{les['start_time'].strftime('%H:%M')} - {les['end_time'].strftime('%H:%M')}"
             
-            subj_parts = []
-            # В кэше мы не храним 'items', так как парсер раскладывает их плоско
             info = [fmt_cabinet(les.get('cabinet'))]
             if les.get('teacher'): info.append(les['teacher'])
             if les.get('is_distance'): info.append("дист.")
@@ -254,7 +250,6 @@ def render_schedule_text(target_date, group_name):
             else:
                 text += f"{status} <b>{les['display_num']} пара</b> | {time_str}\n{subj_str}\n\n"
                 
-    # Клавиатура
     builder = InlineKeyboardBuilder()
     
     row_groups = []
@@ -277,18 +272,27 @@ def render_schedule_text(target_date, group_name):
 
     return text, builder.as_markup()
 
-# --- ХЕНДЛЕРЫ ---
-
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
-    SUBSCRIBERS.add(message.from_user.id) # Добавляем в подписчики
+    SUBSCRIBERS.add(message.from_user.id)
     today = datetime.now()
     text, markup = render_schedule_text(today, GROUPS[0])
     await message.answer(text, reply_markup=markup, parse_mode="HTML")
 
+@dp.message(Command("debug"))
+async def cmd_debug(message: types.Message):
+    msg = await message.answer("⏳ Проверяю...")
+    today = datetime.now()
+    lessons, err = await asyncio.to_thread(fetch_day_data_sync, today, GROUPS[0])
+    
+    if err:
+        await msg.edit_text(f"❌ <b>Ошибка:</b>\n<code>{err}</code>", parse_mode="HTML")
+    else:
+        await msg.edit_text(f"✅ <b>Успех!</b>\nНайдено пар: <b>{len(lessons)}</b>", parse_mode="HTML")
+
 @dp.message(F.chat.id == SIGNAL_CHAT_ID, F.text.contains("#ipek_update"))
 async def handle_signal(message: types.Message):
-    await message.reply("🔄 Обновляю расписание, подождите...")
+    await message.reply("🔄 Обновляю расписание...")
     await update_cache_and_notify()
 
 @dp.callback_query(F.data.startswith("grp:"))
@@ -317,7 +321,7 @@ async def handle_reset(call: CallbackQuery):
 
 async def main():
     logging.info("Бот запущен. Загружаю кэш...")
-    await update_cache_and_notify() # Загружаем кэш при старте
+    await update_cache_and_notify()
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
