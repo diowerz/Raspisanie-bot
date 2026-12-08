@@ -3,7 +3,9 @@ import re
 import asyncio
 import os
 import calendar
+import time
 from datetime import datetime, timedelta
+from urllib.parse import quote
 from bs4 import BeautifulSoup
 import requests
 import urllib3
@@ -20,21 +22,25 @@ BASE_URL = "https://www.pilot-ipek.ru"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
 }
-# Твой прокси (socks5h для правильного резолва)
 PROXY_URL = "socks5h://gzvzPo:ewKq1V@95.181.157.71:8000"
 PROXIES = {"http": PROXY_URL, "https": PROXY_URL}
 
 GROUPS = ["И-26-1", "С-26-1"]
+TEACHERS = ["Созонова", "Ефремова", "Шагиева"]
 SIGNAL_CHAT_ID = -1004361834522
 
 logging.basicConfig(level=logging.INFO)
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-# Глобальный кэш для всех дней и групп
 SCHEDULE_CACHE = {}
 SUBSCRIBERS = set()
 LAST_NOTIF_MSG = {}
+
+# --- ПЕРЕМЕННЫЕ ДЛЯ ЗАЩИТЫ ОТ БАНА ---
+LAST_GLOBAL_UPDATE = 0  # Время последнего успешного обновления кэша
+IS_UPDATING = False     # Флаг: идет ли сейчас процесс обновления
+UPDATE_LOCK = asyncio.Lock() # Блокировка для предотвращения одновременных запросов
 
 def fmt_cabinet(cab: str) -> str:
     if not cab: return ""
@@ -48,9 +54,9 @@ def fmt_cabinet(cab: str) -> str:
 def _normalize_group(s: str) -> str:
     return re.sub(r'[^a-zA-Zа-яА-Я0-9]', '', s).lower().replace('ё', 'е')
 
-def fetch_day_data_sync(d, group_name):
+def fetch_day_data_sync(d, entity, is_teacher=False):
     date_str = d.strftime("%Y-%m-%d")
-    url = f"{BASE_URL}/rasp/?d={date_str}"
+    url = f"{BASE_URL}/rasp/?m=teacher&d={date_str}&q={quote(entity)}" if is_teacher else f"{BASE_URL}/rasp/?d={date_str}"
     
     try:
         r = requests.get(url, headers=HEADERS, timeout=15, proxies=PROXIES, verify=False)
@@ -61,15 +67,22 @@ def fetch_day_data_sync(d, group_name):
         return []
 
     soup = BeautifulSoup(r.text, "html.parser")
-    target_group = _normalize_group(group_name)
-    group_card = None
-    for c in soup.find_all("section", class_="card"):
-        if target_group in _normalize_group(c.get("data-n", "")): group_card = c; break
     
-    if not group_card: return []
+    if is_teacher:
+        card = soup.find("div", class_="card one") or soup.find("section", class_="card")
+        if not card: return []
+        container = card
+    else:
+        target_group = _normalize_group(entity)
+        container = None
+        for c in soup.find_all("section", class_="card"):
+            if target_group in _normalize_group(c.get("data-n", "")):
+                container = c
+                break
+        if not container: return []
     
     raw_lessons = []
-    for slot in group_card.find_all("div", class_="slot"):
+    for slot in container.find_all("div", class_="slot"):
         if "free" in slot.get("class", []): continue
         slot_start = slot.get("data-start", ""); slot_end = slot.get("data-end", "")
         if not slot_start or not slot_end: continue
@@ -87,11 +100,11 @@ def fetch_day_data_sync(d, group_name):
             raw_text = re.sub(r'(\d{1,2}:\d{2})\s*\n\s*[-–—−]?\s*\n\s*(\d{1,2}:\d{2})', r'\1-\2', raw_text)
             lines = [line.strip() for line in raw_text.split("\n") if line.strip()]
             
-            c_subj=c_teach=c_cab=c_start=c_end=None
+            c_subj=c_teach=c_cab=c_start=c_end=c_group=None
             def flush():
-                nonlocal c_subj,c_teach,c_cab,c_start,c_end
-                if c_subj: slot_items.append({"subject":c_subj,"teacher":c_teach,"cabinet":c_cab,"start":c_start,"end":c_end})
-                c_subj=c_teach=c_cab=c_start=c_end=None
+                nonlocal c_subj,c_teach,c_cab,c_start,c_end,c_group
+                if c_subj: slot_items.append({"subject":c_subj,"teacher":c_teach,"cabinet":c_cab,"start":c_start,"end":c_end,"group":c_group})
+                c_subj=c_teach=c_cab=c_start=c_end=c_group=None
                 
             for line in lines:
                 tm = re.search(r'(\d{1,2}:\d{2})\s*[-–—−]\s*(\d{1,2}:\d{2})', line)
@@ -104,9 +117,18 @@ def fetch_day_data_sync(d, group_name):
                         if not c_subj: c_subj=line
                         elif "·" in line:
                             p0,p1 = line.split("·",1); p0=p0.strip(); p1=p1.strip().replace("каб.","").strip()
-                            c_teach=p0; c_cab=p1
+                            if is_teacher:
+                                gm=re.search(r'([А-Яа-я0-9\-]+)',p0)
+                                if gm: c_group=gm.group(1)
+                                c_cab=p1
+                            else:
+                                c_teach=p0; c_cab=p1
                         elif "каб." in line.lower(): c_cab=line.lower().replace("каб.","").strip()
-                        elif not c_teach: c_teach=line.replace("·","").strip()
+                        elif not c_teach and not c_group:
+                            if is_teacher:
+                                gm=re.search(r'([А-Яа-я0-9\-]+)',line)
+                                if gm: c_group=gm.group(1)
+                            else: c_teach=line.replace("·","").strip()
                         elif not c_cab: c_cab=line.replace("каб.","").replace("·","").strip()
                         else: flush(); c_subj=line
             flush()
@@ -150,10 +172,11 @@ def fetch_day_data_sync(d, group_name):
                 
                 item["teacher"] = re.sub(r'[\s·]+$','',item["teacher"]).strip() if item.get("teacher") else None
                 item["cabinet"] = re.sub(r'[\s·]+$','',item["cabinet"]).strip() if item.get("cabinet") else None
+                item["group"] = re.sub(r'[\s·]+$','',item["group"]).strip() if item.get("group") else None
 
                 raw_lessons.append({
                     "pair_num": item["pair_num"], "start_time": st_time, "end_time": en_time,
-                    "subject": item["subject"], "teacher": item["teacher"],
+                    "subject": item["subject"], "teacher": item["teacher"], "group": item["group"],
                     "cabinet": item["cabinet"], "is_distance": is_dist
                 })
 
@@ -168,66 +191,80 @@ def fetch_day_data_sync(d, group_name):
     final.sort(key=lambda x:(x['pair_num'],x['start_time']))
     return final
 
-async def get_schedule_for_date(target_date, group_name):
-    """Берет из кэша или грузит с сайта"""
-    key = (group_name, target_date.strftime("%Y-%m-%d"))
+async def get_schedule_for_date(target_date, entity, is_teacher=False):
+    key = (entity, target_date.strftime("%Y-%m-%d"))
     if key not in SCHEDULE_CACHE:
-        # Если нет в кэше - грузим
-        lessons = await asyncio.to_thread(fetch_day_data_sync, target_date, group_name)
+        lessons = await asyncio.to_thread(fetch_day_data_sync, target_date, entity, is_teacher)
         SCHEDULE_CACHE[key] = lessons
     return SCHEDULE_CACHE[key]
 
-async def update_cache_and_notify():
-    logging.info("🔄 Начинаю обновление кэша (от -7 до +14 дней)...")
-    SCHEDULE_CACHE.clear()
-    
-    tasks = []
-    # Загружаем прошлую неделю и будущие две
-    for group in GROUPS:
-        for i in range(-7, 15):
-            date = datetime.now() + timedelta(days=i)
-            tasks.append(asyncio.to_thread(fetch_day_data_sync, date, group))
-    
-    results = await asyncio.gather(*tasks)
-    
-    idx = 0
-    for group in GROUPS:
-        for i in range(-7, 15):
-            date = datetime.now() + timedelta(days=i)
-            key = (group, date.strftime("%Y-%m-%d"))
-            SCHEDULE_CACHE[key] = results[idx]
-            idx += 1
+async def update_cache(notify=False):
+    global LAST_GLOBAL_UPDATE, IS_UPDATING
+    async with UPDATE_LOCK:
+        if IS_UPDATING: return # Защита от дурака
+        IS_UPDATING = True
+        logging.info("Обновление всего кэша...")
+        SCHEDULE_CACHE.clear()
+        
+        tasks = []
+        for group in GROUPS:
+            for i in range(-7, 15):
+                date = datetime.now() + timedelta(days=i)
+                tasks.append(asyncio.to_thread(fetch_day_data_sync, date, group, False))
+                
+        for teach in TEACHERS:
+            for i in range(-7, 15):
+                date = datetime.now() + timedelta(days=i)
+                tasks.append(asyncio.to_thread(fetch_day_data_sync, date, teach, True))
+        
+        results = await asyncio.gather(*tasks)
+        
+        idx = 0
+        for group in GROUPS:
+            for i in range(-7, 15):
+                date = datetime.now() + timedelta(days=i)
+                SCHEDULE_CACHE[(group, date.strftime("%Y-%m-%d"))] = results[idx]
+                idx += 1
+                
+        for teach in TEACHERS:
+            for i in range(-7, 15):
+                date = datetime.now() + timedelta(days=i)
+                SCHEDULE_CACHE[(teach, date.strftime("%Y-%m-%d"))] = results[idx]
+                idx += 1
+                
+        LAST_GLOBAL_UPDATE = time.time()
+        IS_UPDATING = False
 
-    logging.info("✅ Кэш обновлен. Рассылаю уведомления...")
+        if notify:
+            for user_id in list(SUBSCRIBERS):
+                try:
+                    if user_id in LAST_NOTIF_MSG:
+                        try: await bot.delete_message(user_id, LAST_NOTIF_MSG[user_id])
+                        except: pass
+                    
+                    msg = await bot.send_message(
+                        user_id, 
+                        "Появилось новое расписание!\nНажми /start, чтобы посмотреть.", 
+                        parse_mode="HTML"
+                    )
+                    LAST_NOTIF_MSG[user_id] = msg.message_id
+                    await asyncio.sleep(0.05)
+                except Exception:
+                    pass
 
-    for user_id in list(SUBSCRIBERS):
-        try:
-            if user_id in LAST_NOTIF_MSG:
-                try: await bot.delete_message(user_id, LAST_NOTIF_MSG[user_id])
-                except: pass
-            
-            msg = await bot.send_message(
-                user_id, 
-                "🔔 <b>Появилось новое расписание!</b>\nНажми /start, чтобы посмотреть.", 
-                parse_mode="HTML"
-            )
-            LAST_NOTIF_MSG[user_id] = msg.message_id
-            await asyncio.sleep(0.05)
-        except Exception as e:
-            logging.error(f"Не смог отправить уведомление {user_id}: {e}")
-
-# --- КРАСИВЫЙ РЕНДЕР ---
-async def render_schedule(target_date, group_name):
-    lessons = await get_schedule_for_date(target_date, group_name)
+# --- РЕНДЕР ---
+async def render_schedule(target_date, entity, is_teacher=False):
+    lessons = await get_schedule_for_date(target_date, entity, is_teacher)
     
     months = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"]
     days = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
     date_str = f"{target_date.day} {months[target_date.month-1]} ({days[target_date.weekday()]})"
     
-    header = f"📅 <b>Расписание на {date_str}</b>\n👥 <b>Группа:</b> {group_name}\n\n"
+    type_str = "Преподаватель" if is_teacher else "Группа"
+    header = f"<b>Расписание на {date_str}</b>\n{type_str}: <b>{entity}</b>\n\n"
     
     if not lessons:
-        text = header + "🎉 <b>Занятий нет</b>"
+        text = header + "Занятий нет"
     else:
         text = header
         now_time = datetime.now().time()
@@ -238,63 +275,81 @@ async def render_schedule(target_date, group_name):
             ip = is_past_day or (is_today and les['end_time'] <= now_time)
             iw = is_today and les['start_time'] <= now_time < les['end_time']
             
-            status = "🟢" if iw else "🔴" if ip else "⚪"
+            if iw: status = "●"
+            elif ip: status = "×"
+            else: status = "○"
+            
             time_str = f"{les['start_time'].strftime('%H:%M')} - {les['end_time'].strftime('%H:%M')}"
             
             info = []
-            if les.get('cabinet'): info.append(f"каб. {les['cabinet']}" if les['cabinet'].isdigit() else fmt_cabinet(les['cabinet']))
-            if les.get('teacher'): info.append(les['teacher'])
-            if les.get('is_distance'): info.append("🌐 Дист.")
+            if is_teacher:
+                if les.get('group'): info.append(f"гр. {les['group']}")
+            else:
+                if les.get('teacher'): info.append(les['teacher'])
+                
+            if les.get('cabinet'): info.append(fmt_cabinet(les['cabinet']))
+            if les.get('is_distance'): info.append("дист.")
             
             info_str = " • ".join([x for x in info if x])
             
-            # КРАСИВЫЙ БЛОК С ЦИТАТОЙ
-            text += f"{status} <b>{les['display_num']} пара</b> | <code>{time_str}</code>\n"
-            text += f"<blockquote><b>{les['subject']}</b>\n<tg-spoiler>{info_str}</tg-spoiler></blockquote>\n\n"
+            text += f"{status} <b>{les['display_num']} пара</b> | {time_str}\n"
+            text += f"<blockquote><b>{les['subject']}</b>\n{info_str}</blockquote>\n\n"
+
+    if LAST_GLOBAL_UPDATE:
+        update_time = datetime.fromtimestamp(LAST_GLOBAL_UPDATE).strftime('%H:%M:%S')
+        text += f"<i>Обновлено: {update_time}</i>"
 
     builder = InlineKeyboardBuilder()
     
-    # 1. Группы
     row_groups = []
     for g in GROUPS:
-        btn_text = f"✅ {g}" if g == group_name else g
+        btn_text = f"✅ {g}" if (g == entity and not is_teacher) else g
         row_groups.append(types.InlineKeyboardButton(text=btn_text, callback_data=f"grp:{g}"))
     builder.row(*row_groups)
     
-    # 2. Навигация по датам (Вчера, Выбрать, Завтра)
+    builder.row(
+        types.InlineKeyboardButton(text="Все группы", callback_data="list_grp"),
+        types.InlineKeyboardButton(text="Все преподаватели", callback_data="list_teach")
+    )
+    
+    entity_encoded = f"t:{entity}" if is_teacher else f"g:{entity}"
     prev_date = (target_date - timedelta(days=1)).strftime("%Y-%m-%d")
     next_date = (target_date + timedelta(days=1)).strftime("%Y-%m-%d")
     
     builder.row(
-        types.InlineKeyboardButton(text="⬅️ Вчера", callback_data=f"date:{prev_date}:{group_name}"),
-        types.InlineKeyboardButton(text="📅 Выбрать дату", callback_data=f"cal:{target_date.year}:{target_date.month}:{group_name}"),
-        types.InlineKeyboardButton(text="Завтра ➡️", callback_data=f"date:{next_date}:{group_name}")
+        types.InlineKeyboardButton(text="Вчера", callback_data=f"date:{prev_date}:{entity_encoded}"),
+        types.InlineKeyboardButton(text="Выбрать дату", callback_data=f"cal:{target_date.year}:{target_date.month}:{entity_encoded}"),
+        types.InlineKeyboardButton(text="Завтра", callback_data=f"date:{next_date}:{entity_encoded}")
     )
     
-    builder.row(types.InlineKeyboardButton(text="🔄 Сбросить на сегодня", callback_data=f"date:{datetime.now().strftime('%Y-%m-%d')}:{group_name}"))
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    builder.row(
+        types.InlineKeyboardButton(text="Сбросить", callback_data=f"date:{today_str}:{entity_encoded}"),
+        types.InlineKeyboardButton(text="Обновить", callback_data=f"refresh:{entity_encoded}")
+    )
+    
+    notif_text = "Уведомления: Вкл" if entity == "notif_on" else "Настроить уведомления"
+    builder.row(types.InlineKeyboardButton(text="Настроить уведомления", callback_data="toggle_notif"))
 
     return text, builder.as_markup()
 
-# --- КАЛЕНДАРЬ ---
-async def render_calendar(year, month, group_name):
+# --- КАЛЕНДАРЬ И СПИСКИ ---
+async def render_calendar(year, month, entity_encoded):
     kb = InlineKeyboardBuilder()
     
-    # Навигация по месяцам
     pm = month - 1 if month > 1 else 12
     py = year if month > 1 else year - 1
     nm = month + 1 if month < 12 else 1
     ny = year if month < 12 else year + 1
     
     kb.row(
-        types.InlineKeyboardButton(text="⬅️", callback_data=f"cal:{py}:{pm}:{group_name}"),
-        types.InlineKeyboardButton(text=f"📅 {calendar.month_name[month]} {year}", callback_data="ignore"),
-        types.InlineKeyboardButton(text="➡️", callback_data=f"cal:{ny}:{nm}:{group_name}")
+        types.InlineKeyboardButton(text="<", callback_data=f"cal:{py}:{pm}:{entity_encoded}"),
+        types.InlineKeyboardButton(text=f"{calendar.month_name[month]} {year}", callback_data="ignore"),
+        types.InlineKeyboardButton(text=">", callback_data=f"cal:{ny}:{nm}:{entity_encoded}")
     )
     
-    # Дни недели
     kb.row(*[types.InlineKeyboardButton(text=d, callback_data="ignore") for d in ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]])
     
-    # Сетка дней
     month_days = calendar.monthcalendar(year, month)
     for week in month_days:
         row = []
@@ -303,12 +358,24 @@ async def render_calendar(year, month, group_name):
                 row.append(types.InlineKeyboardButton(text=" ", callback_data="ignore"))
             else:
                 date_str = f"{year}-{month:02d}-{day:02d}"
-                row.append(types.InlineKeyboardButton(text=str(day), callback_data=f"date:{date_str}:{group_name}"))
+                row.append(types.InlineKeyboardButton(text=str(day), callback_data=f"date:{date_str}:{entity_encoded}"))
         kb.row(*row)
         
-    kb.row(types.InlineKeyboardButton(text="🔙 Назад к расписанию", callback_data=f"date:{datetime.now().strftime('%Y-%m-%d')}:{group_name}"))
+    kb.row(types.InlineKeyboardButton(text="Назад", callback_data=f"date:{datetime.now().strftime('%Y-%m-%d')}:{entity_encoded}"))
     
-    return f"<b>📅 Выберите дату для группы {group_name}</b>", kb.as_markup()
+    return f"<b>Выберите дату</b>", kb.as_markup()
+
+async def render_list_menu(entities, type_prefix, is_teacher):
+    kb = InlineKeyboardBuilder()
+    for e in entities:
+        kb.row(types.InlineKeyboardButton(text=e, callback_data=f"{type_prefix}:{e}"))
+        
+    entity_encoded = f"t:{TEACHERS[0]}" if is_teacher else f"g:{GROUPS[0]}"
+    kb.row(types.InlineKeyboardButton(text="Назад", callback_data=f"date:{datetime.now().strftime('%Y-%m-%d')}:{entity_encoded}"))
+    
+    title = "Выберите преподавателя" if is_teacher else "Выберите группу"
+    return f"<b>{title}</b>", kb.as_markup()
+
 
 # --- ХЕНДЛЕРЫ ---
 
@@ -316,13 +383,13 @@ async def render_calendar(year, month, group_name):
 async def cmd_start(message: types.Message):
     SUBSCRIBERS.add(message.from_user.id)
     today = datetime.now()
-    text, markup = await render_schedule(today, GROUPS[0])
+    text, markup = await render_schedule(today, GROUPS[0], False)
     await message.answer(text, reply_markup=markup, parse_mode="HTML")
 
 @dp.message(F.chat.id == SIGNAL_CHAT_ID, F.text.contains("#ipek_update"))
 async def handle_signal(message: types.Message):
-    await message.reply("🔄 Обновляю расписание...")
-    await update_cache_and_notify()
+    await message.reply("Обновляю расписание...")
+    await update_cache(notify=True)
 
 @dp.callback_query(F.data == "ignore")
 async def ignore_cb(call: CallbackQuery):
@@ -332,28 +399,95 @@ async def ignore_cb(call: CallbackQuery):
 async def handle_group_select(call: CallbackQuery):
     group = call.data.split(":")[1]
     today = datetime.now()
-    text, markup = await render_schedule(today, group)
+    text, markup = await render_schedule(today, group, False)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await call.answer()
+
+@dp.callback_query(F.data.startswith("teach:"))
+async def handle_teach_select(call: CallbackQuery):
+    teach = call.data.split(":")[1]
+    today = datetime.now()
+    text, markup = await render_schedule(today, teach, True)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     await call.answer()
 
 @dp.callback_query(F.data.startswith("date:"))
 async def handle_date_select(call: CallbackQuery):
-    _, date_str, group = call.data.split(":")
+    _, date_str, entity_encoded = call.data.split(":")
     target_date = datetime.strptime(date_str, "%Y-%m-%d")
-    text, markup = await render_schedule(target_date, group)
+    is_teacher = entity_encoded.startswith("t:")
+    entity = entity_encoded.split(":")[1]
+    
+    text, markup = await render_schedule(target_date, entity, is_teacher)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     await call.answer()
 
 @dp.callback_query(F.data.startswith("cal:"))
 async def handle_calendar(call: CallbackQuery):
-    _, year, month, group = call.data.split(":")
-    text, markup = await render_calendar(int(year), int(month), group)
+    _, year, month, entity_encoded = call.data.split(":")
+    text, markup = await render_calendar(int(year), int(month), entity_encoded)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     await call.answer()
 
+@dp.callback_query(F.data == "list_grp")
+async def handle_list_grp(call: CallbackQuery):
+    text, markup = await render_list_menu(GROUPS, "grp", False)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await call.answer()
+
+@dp.callback_query(F.data == "list_teach")
+async def handle_list_teach(call: CallbackQuery):
+    text, markup = await render_list_menu(TEACHERS, "teach", True)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await call.answer()
+
+@dp.callback_query(F.data.startswith("refresh:"))
+async def handle_refresh(call: CallbackQuery):
+    global LAST_GLOBAL_UPDATE, IS_UPDATING
+    
+    # 1. Если прямо сейчас уже идет обновление (кто-то другой нажал)
+    if IS_UPDATING:
+        await call.answer("Обновление уже идет, подожди...", show_alert=True)
+        return
+        
+    # 2. Если кэш обновлялся менее 5 минут назад
+    if time.time() - LAST_GLOBAL_UPDATE < 300:
+        wait_mins = int((300 - (time.time() - LAST_GLOBAL_UPDATE)) / 60) + 1
+        await call.answer(f"Кэш актуален (обновлен недавно). Следующее через {wait_mins} мин.", show_alert=True)
+        return
+        
+    # 3. Запускаем полное обновление (без уведомлений для всех)
+    await call.answer("Запускаю глобальное обновление...")
+    
+    # Запускаем в фоне, чтобы не вешать интерфейс
+    asyncio.create_task(update_cache(notify=False))
+    
+    # Сразу показываем, что кнопка нажата
+    entity_encoded = call.data.split(":")[1]
+    is_teacher = entity_encoded.startswith("t:")
+    entity = entity_encoded.split(":")[1]
+    today = datetime.now()
+    
+    # Ждем 2 секунды, чтобы юзер увидел, что процесс пошел
+    await asyncio.sleep(2)
+    
+    # Показываем результат (данные подтянутся из кэша как только он обновится, но для начала показываем старое)
+    text, markup = await render_schedule(today, entity, is_teacher)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+
+@dp.callback_query(F.data == "toggle_notif")
+async def handle_toggle_notif(call: CallbackQuery):
+    user_id = call.from_user.id
+    if user_id in SUBSCRIBERS:
+        SUBSCRIBERS.remove(user_id)
+        await call.answer("Вы отписались от уведомлений", show_alert=True)
+    else:
+        SUBSCRIBERS.add(user_id)
+        await call.answer("Вы подписались на уведомления", show_alert=True)
+
 async def main():
     logging.info("Бот запущен. Загружаю кэш...")
-    await update_cache_and_notify()
+    await update_cache(notify=False)
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
