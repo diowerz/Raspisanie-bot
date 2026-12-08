@@ -334,7 +334,6 @@ async def refresh_active_messages():
                 reply_markup=markup, parse_mode="HTML"
             )
         except Exception as e:
-            # Сообщение могло быть удалено пользователем
             pass
 
 async def background_scheduler():
@@ -416,7 +415,8 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
             if les.get('is_distance'): 
                 info_lines.append("дист.")
             
-            info_str = "\n".join([x for x in info_lines if x])
+            # Оборачиваем каждую строку (препода и кабинет) в курсив
+            info_str = "\n".join([f"<i>{x}</i>" for x in info_lines if x])
             
             text += f"{status} <b>{les['display_num']} пара</b> | {time_str}\n"
             text += f"<blockquote><b>{les['subject']}</b>\n{info_str}</blockquote>\n\n"
@@ -615,7 +615,6 @@ async def handle_refresh(call: CallbackQuery):
         
     await call.answer("Запускаю обновление...")
     
-    # При ручном нажатии делаем полное обновление (глобально)
     await update_cache(notify=True)
     
     entity_encoded = call.data.split(":", 1)[1]
