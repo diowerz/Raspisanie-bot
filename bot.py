@@ -2,6 +2,7 @@ import logging
 import re
 import asyncio
 import os
+import calendar
 from datetime import datetime, timedelta
 from bs4 import BeautifulSoup
 import requests
@@ -30,6 +31,7 @@ logging.basicConfig(level=logging.INFO)
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
+# Глобальный кэш для всех дней и групп
 SCHEDULE_CACHE = {}
 SUBSCRIBERS = set()
 LAST_NOTIF_MSG = {}
@@ -47,33 +49,24 @@ def _normalize_group(s: str) -> str:
     return re.sub(r'[^a-zA-Zа-яА-Я0-9]', '', s).lower().replace('ё', 'е')
 
 def fetch_day_data_sync(d, group_name):
-    """Возвращает (lessons, error_message)"""
     date_str = d.strftime("%Y-%m-%d")
     url = f"{BASE_URL}/rasp/?d={date_str}"
     
     try:
         r = requests.get(url, headers=HEADERS, timeout=15, proxies=PROXIES, verify=False)
         r.encoding = "utf-8"
-        if r.status_code in (403, 429) or r.status_code >= 500:
-            return [], f"Сайт вернул ошибку HTTP {r.status_code}"
+        if r.status_code in (403, 429) or r.status_code >= 500: return []
     except Exception as e:
-        return [], f"Ошибка сети/прокси: {str(e)[:50]}"
+        logging.error(f"Proxy/Net error: {e}")
+        return []
 
     soup = BeautifulSoup(r.text, "html.parser")
     target_group = _normalize_group(group_name)
     group_card = None
-    found_groups = []
-    
     for c in soup.find_all("section", class_="card"):
-        data_n = c.get("data-n", "")
-        if data_n: found_groups.append(data_n)
-        if target_group in _normalize_group(data_n):
-            group_card = c
-            break
+        if target_group in _normalize_group(c.get("data-n", "")): group_card = c; break
     
-    if not group_card:
-        err_groups = ", ".join(found_groups[:10]) + ("..." if len(found_groups) > 10 else "")
-        return [], f"Группа '{group_name}' не найдена. На сайте есть: {err_groups}"
+    if not group_card: return []
     
     raw_lessons = []
     for slot in group_card.find_all("div", class_="slot"):
@@ -173,15 +166,25 @@ def fetch_day_data_sync(d, group_name):
             les['display_num']=str(base) if i==0 else f"{base}.5" if i==1 else f"{base}.75" if i==2 else f"{base}.{i}"
             final.append(les)
     final.sort(key=lambda x:(x['pair_num'],x['start_time']))
-    return final, None
+    return final
+
+async def get_schedule_for_date(target_date, group_name):
+    """Берет из кэша или грузит с сайта"""
+    key = (group_name, target_date.strftime("%Y-%m-%d"))
+    if key not in SCHEDULE_CACHE:
+        # Если нет в кэше - грузим
+        lessons = await asyncio.to_thread(fetch_day_data_sync, target_date, group_name)
+        SCHEDULE_CACHE[key] = lessons
+    return SCHEDULE_CACHE[key]
 
 async def update_cache_and_notify():
-    logging.info("🔄 Начинаю обновление кэша...")
+    logging.info("🔄 Начинаю обновление кэша (от -7 до +14 дней)...")
     SCHEDULE_CACHE.clear()
     
     tasks = []
+    # Загружаем прошлую неделю и будущие две
     for group in GROUPS:
-        for i in range(7):
+        for i in range(-7, 15):
             date = datetime.now() + timedelta(days=i)
             tasks.append(asyncio.to_thread(fetch_day_data_sync, date, group))
     
@@ -189,11 +192,10 @@ async def update_cache_and_notify():
     
     idx = 0
     for group in GROUPS:
-        for i in range(7):
+        for i in range(-7, 15):
             date = datetime.now() + timedelta(days=i)
             key = (group, date.strftime("%Y-%m-%d"))
-            lessons, _ = results[idx]
-            SCHEDULE_CACHE[key] = lessons
+            SCHEDULE_CACHE[key] = results[idx]
             idx += 1
 
     logging.info("✅ Кэш обновлен. Рассылаю уведомления...")
@@ -214,9 +216,9 @@ async def update_cache_and_notify():
         except Exception as e:
             logging.error(f"Не смог отправить уведомление {user_id}: {e}")
 
-def render_schedule_text(target_date, group_name):
-    key = (group_name, target_date.strftime("%Y-%m-%d"))
-    lessons = SCHEDULE_CACHE.get(key, [])
+# --- КРАСИВЫЙ РЕНДЕР ---
+async def render_schedule(target_date, group_name):
+    lessons = await get_schedule_for_date(target_date, group_name)
     
     months = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"]
     days = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
@@ -239,85 +241,115 @@ def render_schedule_text(target_date, group_name):
             status = "🟢" if iw else "🔴" if ip else "⚪"
             time_str = f"{les['start_time'].strftime('%H:%M')} - {les['end_time'].strftime('%H:%M')}"
             
-            info = [fmt_cabinet(les.get('cabinet'))]
+            info = []
+            if les.get('cabinet'): info.append(f"каб. {les['cabinet']}" if les['cabinet'].isdigit() else fmt_cabinet(les['cabinet']))
             if les.get('teacher'): info.append(les['teacher'])
-            if les.get('is_distance'): info.append("дист.")
-            info_str = ", ".join([x for x in info if x])
-            subj_str = f"<b>{les['subject']}</b> ({info_str})"
+            if les.get('is_distance'): info.append("🌐 Дист.")
+            
+            info_str = " • ".join([x for x in info if x])
+            
+            # КРАСИВЫЙ БЛОК С ЦИТАТОЙ
+            text += f"{status} <b>{les['display_num']} пара</b> | <code>{time_str}</code>\n"
+            text += f"<blockquote><b>{les['subject']}</b>\n<tg-spoiler>{info_str}</tg-spoiler></blockquote>\n\n"
 
-            if iw:
-                text += f"{status} <b>{les['display_num']} пара</b> | <code>{time_str}</code>\n{subj_str}\n\n"
-            else:
-                text += f"{status} <b>{les['display_num']} пара</b> | {time_str}\n{subj_str}\n\n"
-                
     builder = InlineKeyboardBuilder()
     
+    # 1. Группы
     row_groups = []
     for g in GROUPS:
         btn_text = f"✅ {g}" if g == group_name else g
         row_groups.append(types.InlineKeyboardButton(text=btn_text, callback_data=f"grp:{g}"))
     builder.row(*row_groups)
     
+    # 2. Навигация по датам (Вчера, Выбрать, Завтра)
     prev_date = (target_date - timedelta(days=1)).strftime("%Y-%m-%d")
     next_date = (target_date + timedelta(days=1)).strftime("%Y-%m-%d")
-    today_date = datetime.now().strftime("%Y-%m-%d")
     
     builder.row(
         types.InlineKeyboardButton(text="⬅️ Вчера", callback_data=f"date:{prev_date}:{group_name}"),
-        types.InlineKeyboardButton(text="📅 Сегодня", callback_data=f"date:{today_date}:{group_name}"),
+        types.InlineKeyboardButton(text="📅 Выбрать дату", callback_data=f"cal:{target_date.year}:{target_date.month}:{group_name}"),
         types.InlineKeyboardButton(text="Завтра ➡️", callback_data=f"date:{next_date}:{group_name}")
     )
     
-    builder.row(types.InlineKeyboardButton(text="🔄 Сбросить на сегодня", callback_data=f"reset:{group_name}"))
+    builder.row(types.InlineKeyboardButton(text="🔄 Сбросить на сегодня", callback_data=f"date:{datetime.now().strftime('%Y-%m-%d')}:{group_name}"))
 
     return text, builder.as_markup()
+
+# --- КАЛЕНДАРЬ ---
+async def render_calendar(year, month, group_name):
+    kb = InlineKeyboardBuilder()
+    
+    # Навигация по месяцам
+    pm = month - 1 if month > 1 else 12
+    py = year if month > 1 else year - 1
+    nm = month + 1 if month < 12 else 1
+    ny = year if month < 12 else year + 1
+    
+    kb.row(
+        types.InlineKeyboardButton(text="⬅️", callback_data=f"cal:{py}:{pm}:{group_name}"),
+        types.InlineKeyboardButton(text=f"📅 {calendar.month_name[month]} {year}", callback_data="ignore"),
+        types.InlineKeyboardButton(text="➡️", callback_data=f"cal:{ny}:{nm}:{group_name}")
+    )
+    
+    # Дни недели
+    kb.row(*[types.InlineKeyboardButton(text=d, callback_data="ignore") for d in ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]])
+    
+    # Сетка дней
+    month_days = calendar.monthcalendar(year, month)
+    for week in month_days:
+        row = []
+        for day in week:
+            if day == 0:
+                row.append(types.InlineKeyboardButton(text=" ", callback_data="ignore"))
+            else:
+                date_str = f"{year}-{month:02d}-{day:02d}"
+                row.append(types.InlineKeyboardButton(text=str(day), callback_data=f"date:{date_str}:{group_name}"))
+        kb.row(*row)
+        
+    kb.row(types.InlineKeyboardButton(text="🔙 Назад к расписанию", callback_data=f"date:{datetime.now().strftime('%Y-%m-%d')}:{group_name}"))
+    
+    return f"<b>📅 Выберите дату для группы {group_name}</b>", kb.as_markup()
+
+# --- ХЕНДЛЕРЫ ---
 
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     SUBSCRIBERS.add(message.from_user.id)
     today = datetime.now()
-    text, markup = render_schedule_text(today, GROUPS[0])
+    text, markup = await render_schedule(today, GROUPS[0])
     await message.answer(text, reply_markup=markup, parse_mode="HTML")
-
-@dp.message(Command("debug"))
-async def cmd_debug(message: types.Message):
-    msg = await message.answer("⏳ Проверяю...")
-    today = datetime.now()
-    lessons, err = await asyncio.to_thread(fetch_day_data_sync, today, GROUPS[0])
-    
-    if err:
-        await msg.edit_text(f"❌ <b>Ошибка:</b>\n<code>{err}</code>", parse_mode="HTML")
-    else:
-        await msg.edit_text(f"✅ <b>Успех!</b>\nНайдено пар: <b>{len(lessons)}</b>", parse_mode="HTML")
 
 @dp.message(F.chat.id == SIGNAL_CHAT_ID, F.text.contains("#ipek_update"))
 async def handle_signal(message: types.Message):
     await message.reply("🔄 Обновляю расписание...")
     await update_cache_and_notify()
 
+@dp.callback_query(F.data == "ignore")
+async def ignore_cb(call: CallbackQuery):
+    await call.answer()
+
 @dp.callback_query(F.data.startswith("grp:"))
 async def handle_group_select(call: CallbackQuery):
     group = call.data.split(":")[1]
     today = datetime.now()
-    text, markup = render_schedule_text(today, group)
+    text, markup = await render_schedule(today, group)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
-    await call.answer(f"Выбрана группа {group}")
+    await call.answer()
 
 @dp.callback_query(F.data.startswith("date:"))
 async def handle_date_select(call: CallbackQuery):
     _, date_str, group = call.data.split(":")
     target_date = datetime.strptime(date_str, "%Y-%m-%d")
-    text, markup = render_schedule_text(target_date, group)
+    text, markup = await render_schedule(target_date, group)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     await call.answer()
 
-@dp.callback_query(F.data.startswith("reset:"))
-async def handle_reset(call: CallbackQuery):
-    group = call.data.split(":")[1]
-    today = datetime.now()
-    text, markup = render_schedule_text(today, group)
+@dp.callback_query(F.data.startswith("cal:"))
+async def handle_calendar(call: CallbackQuery):
+    _, year, month, group = call.data.split(":")
+    text, markup = await render_calendar(int(year), int(month), group)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
-    await call.answer("Сброшено на сегодня")
+    await call.answer()
 
 async def main():
     logging.info("Бот запущен. Загружаю кэш...")
