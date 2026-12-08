@@ -25,7 +25,7 @@ HEADERS = {
 PROXY_URL = "socks5h://gzvzPo:ewKq1V@95.181.157.71:8000"
 PROXIES = {"http": PROXY_URL, "https": PROXY_URL}
 
-GROUPS = ["И-26-1", "С-26-1"]
+GROUPS = ["И-26-1", "С-26-1", "И-26-3", "М-26-1", "О-26-1"]
 TEACHERS = ["Созонова", "Ефремова", "Шагиева"]
 SIGNAL_CHAT_ID = -1004361834522
 
