@@ -307,6 +307,17 @@ async def update_targeted_cache(entities_to_update):
         
     return updated_any
 
+async def get_actual_start_date(entity, is_teacher=False):
+    """Возвращает сегодняшнюю дату, если пары еще не закончились, иначе завтрашнюю"""
+    today = now_samara()
+    lessons = await get_schedule_for_date(today, entity, is_teacher)
+    now_time = today.time()
+    
+    if lessons and any(les['end_time'] > now_time for les in lessons):
+        return today
+        
+    return today + timedelta(days=1)
+
 async def send_notifications():
     logging.info("Рассылка уведомлений об изменениях...")
     for user_id in list(SUBSCRIBERS):
