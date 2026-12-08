@@ -186,7 +186,6 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
     for base,grp in grouped.items():
         grp.sort(key=lambda x:x['start_time'])
         
-        # Объединение подгрупп
         merged = []
         for item in grp:
             match = next((m for m in merged if m['subject'] == item['subject'] and m['start_time'] == item['start_time']), None)
@@ -264,7 +263,6 @@ async def update_cache(notify=False):
                 except Exception:
                     pass
 
-# --- ФУНКЦИЯ УМНОГО СТАРТА ---
 async def get_actual_start_date(entity, is_teacher=False):
     today = datetime.now()
     lessons = await get_schedule_for_date(today, entity, is_teacher)
@@ -287,7 +285,8 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
     header = f"<b>Расписание на {date_str}</b>\n{type_str}: <b>{entity}</b>\n\n"
     
     if not lessons:
-        text = header + "Занятий нет"
+        # ИСПРАВЛЕНО: добавлен перенос строки, чтобы "Обновлено" не прилипало
+        text = header + "Занятий нет\n\n" 
     else:
         text = header
         now_time = datetime.now().time()
@@ -302,7 +301,8 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
             elif ip: status = "×"
             else: status = "○"
             
-            time_str = f"{les['start_time'].strftime('%H:%M')} - {les['end_time'].strftime('%H:%M')}"
+            # ИСПРАВЛЕНО: время в <code> для моноширинного шрифта
+            time_str = f"<code>{les['start_time'].strftime('%H:%M')} - {les['end_time'].strftime('%H:%M')}</code>"
             
             info = []
             if is_teacher:
@@ -320,13 +320,13 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
 
     if LAST_GLOBAL_UPDATE:
         update_time = datetime.fromtimestamp(LAST_GLOBAL_UPDATE).strftime('%H:%M:%S')
-        text += f"<i>Обновлено: {update_time}</i>"
+        # ИСПРАВЛЕНО: время обновления тоже в <code>
+        text += f"<i>Обновлено: <code>{update_time}</code></i>"
 
     builder = InlineKeyboardBuilder()
     
     row_groups = []
     for g in GROUPS:
-        # Заменил галочку на квадратные скобки
         btn_text = f"[ {g} ]" if (g == entity and not is_teacher) else g
         row_groups.append(types.InlineKeyboardButton(text=btn_text, callback_data=f"grp:{g}"))
     builder.row(*row_groups)
@@ -353,7 +353,6 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
         types.InlineKeyboardButton(text="Обновить", callback_data=f"refresh:{entity_encoded}")
     )
     
-    # Убрал колокольчики, оставил строгий текст в скобках
     is_subscribed = user_id in SUBSCRIBERS if user_id else False
     notif_text = "Уведомления: [Вкл]" if is_subscribed else "Уведомления: [Выкл]"
     builder.row(types.InlineKeyboardButton(text=notif_text, callback_data=f"toggle:{cur_date}:{entity_encoded}"))
