@@ -279,7 +279,7 @@ async def update_cache(notify=False):
         
         # Грузим только И-26-1 (или первую группу из списка) и только на 3 дня
         main_group = GROUPS[0]
-        for i in range(0, 3):
+        for i in range(0, 4):
             date = now_samara() + timedelta(days=i)
             key = (main_group, date.strftime("%Y-%m-%d"))
             keys.append(key)
