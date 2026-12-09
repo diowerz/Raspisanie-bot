@@ -57,6 +57,7 @@ UPDATE_LOCK = asyncio.Lock()
 # --- СОХРАНЕНИЕ СОСТОЯНИЯ ---
 DATA_DIR = os.getenv('DATA_DIR', '/app/data')
 MESSAGES_FILE = os.path.join(DATA_DIR, 'active_messages.json')
+SCHEDULE_CACHE_FILE = os.path.join(DATA_DIR, 'schedule_cache.json')
 
 def load_state():
     global ACTIVE_MESSAGES, SUBSCRIBERS
@@ -70,6 +71,64 @@ def load_state():
             logging.info(f"Загружено состояние: {len(ACTIVE_MESSAGES)} сообщений, {len(SUBSCRIBERS)} подписчиков.")
     except Exception as e:
         logging.error(f"Ошибка при загрузке состояния: {e}")
+
+
+
+def load_schedule_cache():
+    """Загружает последний подтверждённый снимок расписания с диска."""
+    global SCHEDULE_CACHE, BELL_TIMES
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        if not os.path.exists(SCHEDULE_CACHE_FILE):
+            logging.info("Сохранённого кэша расписания нет: первая загрузка станет базовой.")
+            return
+
+        with open(SCHEDULE_CACHE_FILE, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+
+        restored = {}
+        for item in data.get('entries', []):
+            entity = item['entity']
+            date_str = item['date']
+            lessons = []
+            for lesson in item.get('lessons', []):
+                lesson = dict(lesson)
+                lesson['start_time'] = datetime.strptime(lesson['start_time'], '%H:%M').time()
+                lesson['end_time'] = datetime.strptime(lesson['end_time'], '%H:%M').time()
+                lessons.append(lesson)
+            restored[(entity, date_str)] = lessons
+
+        SCHEDULE_CACHE = restored
+        for lessons in SCHEDULE_CACHE.values():
+            for lesson in lessons:
+                BELL_TIMES.add(lesson['start_time'].strftime('%H:%M'))
+                BELL_TIMES.add(lesson['end_time'].strftime('%H:%M'))
+        logging.info(f"Загружен сохранённый кэш расписания: {len(SCHEDULE_CACHE)} дат.")
+    except Exception as e:
+        logging.error(f"Ошибка загрузки кэша расписания: {e}")
+
+
+def save_schedule_cache():
+    """Атомарно сохраняет подтверждённый кэш, включая пустые дни."""
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        entries = []
+        for (entity, date_str), lessons in SCHEDULE_CACHE.items():
+            serialized = []
+            for lesson in lessons:
+                item = dict(lesson)
+                item['start_time'] = item['start_time'].strftime('%H:%M')
+                item['end_time'] = item['end_time'].strftime('%H:%M')
+                serialized.append(item)
+            entries.append({'entity': entity, 'date': date_str, 'lessons': serialized})
+
+        temp_file = SCHEDULE_CACHE_FILE + '.tmp'
+        with open(temp_file, 'w', encoding='utf-8') as f:
+            json.dump({'entries': entries}, f, ensure_ascii=False, indent=2)
+        os.replace(temp_file, SCHEDULE_CACHE_FILE)
+    except Exception as e:
+        logging.error(f"Ошибка сохранения кэша расписания: {e}")
+
 
 def save_state():
     try:
@@ -254,17 +313,26 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
 
 # --- УМНОЕ СРАВНЕНИЕ ---
 def compare_lessons(old_lessons, new_lessons):
-    """Сравнивает только важные поля, чтобы не спамить из-за порядка"""
-    if not old_lessons and not new_lessons: return True
-    if not old_lessons or not new_lessons: return False
-    if len(old_lessons) != len(new_lessons): return False
-    
-    for old, new in zip(old_lessons, new_lessons):
-        if old['subject'] != new['subject']: return False
-        if old['teacher'] != new['teacher']: return False
-        if old['cabinet'] != new['cabinet']: return False
-        if old['start_time'] != new['start_time']: return False
-    return True
+    """Сравнивает содержимое занятий независимо от порядка карточек."""
+    def signature(lessons):
+        result = []
+        for lesson in lessons:
+            start = lesson.get('start_time')
+            end = lesson.get('end_time')
+            result.append((
+                str(lesson.get('pair_num', '')),
+                start.strftime('%H:%M') if hasattr(start, 'strftime') else str(start or ''),
+                end.strftime('%H:%M') if hasattr(end, 'strftime') else str(end or ''),
+                (lesson.get('subject') or '').strip(),
+                (lesson.get('teacher') or '').strip(),
+                (lesson.get('cabinet') or '').strip(),
+                (lesson.get('group') or '').strip(),
+                bool(lesson.get('is_distance')),
+            ))
+        return sorted(result)
+
+    return signature(old_lessons) == signature(new_lessons)
+
 
 async def get_schedule_for_date(target_date, entity, is_teacher=False):
     global BELL_TIMES
@@ -305,7 +373,8 @@ async def update_cache(notify=False):
         for key, result in zip(keys, results):
             if result is None: continue 
             
-            if notify and not compare_lessons(old_cache.get(key, []), result):
+            # Нет старого снимка — это первая загрузка даты, а не изменение.
+            if notify and key in old_cache and not compare_lessons(old_cache[key], result):
                 has_changes = True
                 
             SCHEDULE_CACHE[key] = result
@@ -313,6 +382,7 @@ async def update_cache(notify=False):
                 BELL_TIMES.add(les['start_time'].strftime("%H:%M"))
                 BELL_TIMES.add(les['end_time'].strftime("%H:%M"))
         
+        save_schedule_cache()
         LAST_GLOBAL_UPDATE = time.time()
         IS_UPDATING = False
 
@@ -333,8 +403,15 @@ async def update_targeted_cache(entities_to_update):
         if new_lessons is None: continue
         
         key = (entity, date_str)
-        old_lessons = SCHEDULE_CACHE.get(key, [])
-        
+        # Если этой даты ещё не было в кэше, просто создаём базовый снимок.
+        if key not in SCHEDULE_CACHE:
+            SCHEDULE_CACHE[key] = new_lessons
+            for les in new_lessons:
+                BELL_TIMES.add(les['start_time'].strftime('%H:%M'))
+                BELL_TIMES.add(les['end_time'].strftime('%H:%M'))
+            continue
+
+        old_lessons = SCHEDULE_CACHE[key]
         if not compare_lessons(old_lessons, new_lessons):
             updated_any = True
             SCHEDULE_CACHE[key] = new_lessons
@@ -342,6 +419,7 @@ async def update_targeted_cache(entities_to_update):
                 BELL_TIMES.add(les['start_time'].strftime("%H:%M"))
                 BELL_TIMES.add(les['end_time'].strftime("%H:%M"))
                 
+    save_schedule_cache()
     if updated_any:
         LAST_GLOBAL_UPDATE = time.time()
         
@@ -400,50 +478,49 @@ async def refresh_active_messages():
             logging.error(f"Ошибка при обновлении сообщения {user_id}: {e}")
 
 async def background_scheduler():
-    logging.info("Планировщик звонков и ежечасного обновления запущен.")
+    """Проверяет активные расписания каждые 2 минуты и отдельно обновляет их на звонках."""
+    logging.info("Планировщик запущен: проверка изменений каждые 2 минуты.")
     await asyncio.sleep(10)
-    
-    last_updated_hour = -1
-    
+
+    last_check = 0.0
+
     while True:
         try:
             now = now_samara()
             current_time_str = now.strftime("%H:%M")
-            
             is_bell = current_time_str in BELL_TIMES
-            is_new_hour = now.hour != last_updated_hour
-            
-            if is_bell or is_new_hour:
-                logging.info(f"Сработал триггер (звонок: {is_bell}, новый час: {is_new_hour}). Обновляю...")
-                
-                last_updated_hour = now.hour
-                
+            monotonic_now = time.monotonic()
+            should_check = monotonic_now - last_check >= 120
+
+            if should_check:
+                last_check = monotonic_now
+                logging.info("Плановая проверка расписания на изменения...")
+
                 unique_targets = set()
                 for data in ACTIVE_MESSAGES.values():
                     unique_targets.add((data['entity'], data['is_teacher'], data['date_str']))
-                
+
                 has_changes = False
                 if unique_targets:
                     has_changes = await update_targeted_cache(unique_targets)
-                
-                global LAST_GLOBAL_UPDATE
-                LAST_GLOBAL_UPDATE = time.time()
-                
+
                 if has_changes:
                     await send_notifications()
-                
-                if ACTIVE_MESSAGES:
-                    await refresh_active_messages()
-                
-                if is_bell:
-                    await asyncio.sleep(60)
-                else:
-                    await asyncio.sleep(30)
+                    if ACTIVE_MESSAGES:
+                        await refresh_active_messages()
+
+            # На времени звонка обновляем отображение статусов занятий,
+            # но не отправляем уведомление без фактического изменения расписания.
+            if is_bell and ACTIVE_MESSAGES:
+                await refresh_active_messages()
+                await asyncio.sleep(60)
             else:
-                await asyncio.sleep(15)
+                await asyncio.sleep(10)
+
         except Exception as e:
             logging.error(f"Ошибка в планировщике: {e}")
             await asyncio.sleep(30)
+
 
 # --- РЕНДЕР ---
 async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
@@ -768,6 +845,7 @@ async def handle_toggle_notif(call: CallbackQuery):
 async def main():
     logging.info("Бот запущен. Загружаю базовый кэш...")
     load_state()
+    load_schedule_cache()
     await update_cache(notify=False)
     
     asyncio.create_task(background_scheduler())
