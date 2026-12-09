@@ -468,5 +468,258 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
             
             info_lines = []
             if is_teacher:
-                if les.get('group'): 
-                    info_lines.append(les[
+                if les.get('group'):
+                    info_lines.append(les['teacher'])
+                
+            if les.get('cabinet'): 
+                info_lines.append(fmt_cabinet(les['cabinet']))
+            if les.get('is_distance'): 
+                info_lines.append("дист.")
+            
+            info_str = "\n".join([f"<i>{x}</i>" for x in info_lines if x])
+            
+            text += f"{status} <b>{les['display_num']} пара</b> | {time_str}\n"
+            text += f"<blockquote><b>{les['subject']}</b>\n{info_str}</blockquote>\n\n"
+
+    if LAST_GLOBAL_UPDATE:
+        update_time = datetime.fromtimestamp(LAST_GLOBAL_UPDATE, SAMARA_TZ).strftime('%H:%M:%S')
+        text += f"<i>Обновлено: <code>{update_time}</code></i>"
+
+    builder = InlineKeyboardBuilder()
+    
+    row_groups = []
+    for g in GROUPS[:2]:
+        btn_text = f"[ {g} ]" if (g == entity and not is_teacher) else g
+        row_groups.append(types.InlineKeyboardButton(text=btn_text, callback_data=f"grp:{g}"))
+    
+    builder.row(*row_groups)
+    
+    builder.row(
+        types.InlineKeyboardButton(text="Все группы", callback_data="list_grp"),
+        types.InlineKeyboardButton(text="Все преподаватели", callback_data="list_teach")
+    )
+    
+    entity_encoded = f"t:{entity}" if is_teacher else f"g:{entity}"
+    prev_date = (target_date - timedelta(days=1)).strftime("%Y-%m-%d")
+    next_date = (target_date + timedelta(days=1)).strftime("%Y-%m-%d")
+    
+    builder.row(
+        types.InlineKeyboardButton(text="« Пред. день", callback_data=f"date:{prev_date}:{entity_encoded}"),
+        types.InlineKeyboardButton(text="Выбрать дату", callback_data=f"cal:{target_date.year}:{target_date.month}:{entity_encoded}"),
+        types.InlineKeyboardButton(text="След. день »", callback_data=f"date:{next_date}:{entity_encoded}")
+    )
+    
+    builder.row(
+        types.InlineKeyboardButton(text="К текущему", callback_data=f"actual:{entity_encoded}"),
+        types.InlineKeyboardButton(text="Обновить", callback_data=f"refresh:{entity_encoded}")
+    )
+    
+    is_subscribed = user_id in SUBSCRIBERS if user_id else False
+    notif_text = "Уведомления: [Вкл]" if is_subscribed else "Уведомления: [Выкл]"
+    builder.row(types.InlineKeyboardButton(text=notif_text, callback_data=f"toggle:{target_date.strftime('%Y-%m-%d')}:{entity_encoded}"))
+
+    return text, builder.as_markup()
+
+# --- КАЛЕНДАРЬ И СПИСКИ ---
+async def render_calendar(year, month, entity_encoded):
+    kb = InlineKeyboardBuilder()
+    
+    pm = month - 1 if month > 1 else 12
+    py = year if month > 1 else year - 1
+    nm = month + 1 if month < 12 else 1
+    ny = year if month < 12 else year + 1
+    
+    kb.row(
+        types.InlineKeyboardButton(text="<", callback_data=f"cal:{py}:{pm}:{entity_encoded}"),
+        types.InlineKeyboardButton(text=f"{calendar.month_name[month]} {year}", callback_data="ignore"),
+        types.InlineKeyboardButton(text=">", callback_data=f"cal:{ny}:{nm}:{entity_encoded}")
+    )
+    
+    kb.row(*[types.InlineKeyboardButton(text=d, callback_data="ignore") for d in ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]])
+    
+    month_days = calendar.monthcalendar(year, month)
+    for week in month_days:
+        row = []
+        for day in week:
+            if day == 0:
+                row.append(types.InlineKeyboardButton(text=" ", callback_data="ignore"))
+            else:
+                date_str = f"{year}-{month:02d}-{day:02d}"
+                row.append(types.InlineKeyboardButton(text=str(day), callback_data=f"date:{date_str}:{entity_encoded}"))
+        kb.row(*row)
+        
+    kb.row(types.InlineKeyboardButton(text="Назад", callback_data=f"date:{now_samara().strftime('%Y-%m-%d')}:{entity_encoded}"))
+    
+    return f"<b>Выберите дату</b>", kb.as_markup()
+
+async def render_list_menu(entities, type_prefix, is_teacher):
+    kb = InlineKeyboardBuilder()
+    for e in entities:
+        kb.row(types.InlineKeyboardButton(text=e, callback_data=f"{type_prefix}:{e}"))
+        
+    entity_encoded = f"t:{TEACHERS[0]}" if is_teacher else f"g:{GROUPS[0]}"
+    kb.row(types.InlineKeyboardButton(text="Назад", callback_data=f"date:{now_samara().strftime('%Y-%m-%d')}:{entity_encoded}"))
+    
+    title = "Выберите преподавателя" if is_teacher else "Выберите группу"
+    return f"<b>{title}</b>", kb.as_markup()
+
+
+# --- ХЕНДЛЕРЫ ---
+
+@dp.message(Command("start"))
+async def cmd_start(message: types.Message):
+    user_id = message.from_user.id
+    SUBSCRIBERS.add(user_id)
+    
+    actual_date = await get_actual_start_date(GROUPS[0], False)
+    
+    text, markup = await render_schedule(actual_date, GROUPS[0], False, user_id=user_id)
+    msg = await message.answer(text, reply_markup=markup, parse_mode="HTML")
+    
+    ACTIVE_MESSAGES[user_id] = {
+        'msg_id': msg.message_id,
+        'entity': GROUPS[0],
+        'is_teacher': False,
+        'date_str': actual_date.strftime("%Y-%m-%d")
+    }
+    save_state()
+
+@dp.message(F.chat.id == SIGNAL_CHAT_ID, F.text.contains("#ipek_update"))
+async def handle_signal(message: types.Message):
+    await message.reply("Проверяю расписание на изменения...")
+    await update_cache(notify=True)
+
+@dp.callback_query(F.data == "ignore")
+async def ignore_cb(call: CallbackQuery):
+    await call.answer()
+
+@dp.callback_query(F.data.startswith("grp:"))
+async def handle_group_select(call: CallbackQuery):
+    group = call.data.split(":")[1]
+    today = now_samara()
+    text, markup = await render_schedule(today, group, False, user_id=call.from_user.id)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    
+    ACTIVE_MESSAGES[call.from_user.id] = {
+        'msg_id': call.message.message_id, 'entity': group, 'is_teacher': False, 'date_str': today.strftime("%Y-%m-%d")
+    }
+    save_state()
+    await call.answer()
+
+@dp.callback_query(F.data.startswith("teach:"))
+async def handle_teach_select(call: CallbackQuery):
+    teach = call.data.split(":")[1]
+    today = now_samara()
+    text, markup = await render_schedule(today, teach, True, user_id=call.from_user.id)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    
+    ACTIVE_MESSAGES[call.from_user.id] = {
+        'msg_id': call.message.message_id, 'entity': teach, 'is_teacher': True, 'date_str': today.strftime("%Y-%m-%d")
+    }
+    save_state()
+    await call.answer()
+
+@dp.callback_query(F.data.startswith("date:"))
+async def handle_date_select(call: CallbackQuery):
+    _, date_str, entity_encoded = call.data.split(":", 2)
+    target_date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
+    is_teacher = entity_encoded.startswith("t:")
+    entity = entity_encoded.split(":", 1)[1]
+    
+    text, markup = await render_schedule(target_date, entity, is_teacher, user_id=call.from_user.id)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    
+    ACTIVE_MESSAGES[call.from_user.id] = {
+        'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher, 'date_str': date_str
+    }
+    save_state()
+    await call.answer()
+
+@dp.callback_query(F.data.startswith("actual:"))
+async def handle_actual_date(call: CallbackQuery):
+    entity = GROUPS[0]
+    is_teacher = False
+    
+    actual_date = await get_actual_start_date(entity, is_teacher)
+    
+    text, markup = await render_schedule(actual_date, entity, is_teacher, user_id=call.from_user.id)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    
+    ACTIVE_MESSAGES[call.from_user.id] = {
+        'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher, 'date_str': actual_date.strftime("%Y-%m-%d")
+    }
+    save_state()
+    await call.answer()
+
+@dp.callback_query(F.data.startswith("cal:"))
+async def handle_calendar(call: CallbackQuery):
+    _, year, month, entity_encoded = call.data.split(":", 3)
+    text, markup = await render_calendar(int(year), int(month), entity_encoded)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await call.answer()
+
+@dp.callback_query(F.data == "list_grp")
+async def handle_list_grp(call: CallbackQuery):
+    text, markup = await render_list_menu(GROUPS, "grp", False)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await call.answer()
+
+@dp.callback_query(F.data == "list_teach")
+async def handle_list_teach(call: CallbackQuery):
+    text, markup = await render_list_menu(TEACHERS, "teach", True)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await call.answer()
+
+@dp.callback_query(F.data.startswith("refresh:"))
+async def handle_refresh(call: CallbackQuery):
+    global LAST_GLOBAL_UPDATE, IS_UPDATING
+    
+    if IS_UPDATING:
+        await call.answer("Обновление уже идет, подожди...", show_alert=True)
+        return
+        
+    if time.time() - LAST_GLOBAL_UPDATE < 300:
+        wait_mins = int((300 - (time.time() - LAST_GLOBAL_UPDATE)) / 60) + 1
+        await call.answer(f"Кэш актуален (обновлен недавно). Следующее через {wait_mins} мин.", show_alert=True)
+        return
+        
+    await call.answer("Запускаю глобальное обновление...")
+    
+    await update_cache(notify=True)
+    LAST_GLOBAL_UPDATE = time.time()
+    
+    if ACTIVE_MESSAGES:
+        await refresh_active_messages()
+
+@dp.callback_query(F.data.startswith("toggle:"))
+async def handle_toggle_notif(call: CallbackQuery):
+    user_id = call.from_user.id
+    
+    if user_id in SUBSCRIBERS:
+        SUBSCRIBERS.remove(user_id)
+        await call.answer("Вы отписались от уведомлений", show_alert=True)
+    else:
+        SUBSCRIBERS.add(user_id)
+        await call.answer("Вы подписались на уведомления", show_alert=True)
+        
+    _, date_str, entity_encoded = call.data.split(":", 2)
+    target_date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
+    is_teacher = entity_encoded.startswith("t:")
+    entity = entity_encoded.split(":", 1)[1]
+    
+    text, markup = await render_schedule(target_date, entity, is_teacher, user_id=user_id)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    save_state()
+
+async def main():
+    logging.info("Бот запущен. Загружаю кэш...")
+    load_state()
+    await update_cache(notify=False)
+    
+    asyncio.create_task(background_scheduler())
+    
+    await dp.start_polling(bot)
+
+if __name__ == "__main__":
+    asyncio.run(main())
+                                      
