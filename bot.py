@@ -252,64 +252,56 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
     return final
 
 async def get_schedule_for_date(target_date, entity, is_teacher=False):
+    global BELL_TIMES
     key = (entity, target_date.strftime("%Y-%m-%d"))
     if key not in SCHEDULE_CACHE:
+        # ЛЕНИВАЯ ЗАГРУЗКА: качаем только когда реально нужно
         lessons = await asyncio.to_thread(fetch_day_data_sync, target_date, entity, is_teacher)
         SCHEDULE_CACHE[key] = lessons
+        # Пополняем список звонков новыми временами
+        for les in lessons:
+            BELL_TIMES.add(les['start_time'].strftime("%H:%M"))
+            BELL_TIMES.add(les['end_time'].strftime("%H:%M"))
     return SCHEDULE_CACHE[key]
 
 async def update_cache(notify=False):
+    """Обновляет базовый кэш (только главную группу на 3 дня)"""
     global LAST_GLOBAL_UPDATE, IS_UPDATING, BELL_TIMES
     async with UPDATE_LOCK:
         if IS_UPDATING: return False
         IS_UPDATING = True
-        logging.info("Глобальное обновление кэша...")
+        logging.info("Базовое обновление кэша (только основная группа)...")
         
         old_cache = SCHEDULE_CACHE.copy()
-        new_cache = {}
         
         tasks = []
         keys = []
         
-        for group in GROUPS:
-            for i in range(-7, 15):
-                date = now_samara() + timedelta(days=i)
-                key = (group, date.strftime("%Y-%m-%d"))
-                keys.append(key)
-                tasks.append(asyncio.to_thread(fetch_day_data_sync, date, group, False))
-                
-        for teach in TEACHERS:
-            for i in range(-7, 15):
-                date = now_samara() + timedelta(days=i)
-                key = (teach, date.strftime("%Y-%m-%d"))
-                keys.append(key)
-                tasks.append(asyncio.to_thread(fetch_day_data_sync, date, teach, True))
+        # Грузим только И-26-1 (или первую группу из списка) и только на 3 дня
+        main_group = GROUPS[0]
+        for i in range(0, 3):
+            date = now_samara() + timedelta(days=i)
+            key = (main_group, date.strftime("%Y-%m-%d"))
+            keys.append(key)
+            tasks.append(asyncio.to_thread(fetch_day_data_sync, date, main_group, False))
         
         results = await asyncio.gather(*tasks)
         
-        BELL_TIMES.clear()
         for key, result in zip(keys, results):
-            new_cache[key] = result
+            SCHEDULE_CACHE[key] = result
             for les in result:
                 BELL_TIMES.add(les['start_time'].strftime("%H:%M"))
                 BELL_TIMES.add(les['end_time'].strftime("%H:%M"))
-            
-        SCHEDULE_CACHE.clear()
-        SCHEDULE_CACHE.update(new_cache)
         
         LAST_GLOBAL_UPDATE = time.time()
         IS_UPDATING = False
 
         has_changes = False
         if notify:
-            today_str = now_samara().strftime("%Y-%m-%d")
-            tomorrow_str = (now_samara() + timedelta(days=1)).strftime("%Y-%m-%d")
             for key in keys:
-                if key[1] in [today_str, tomorrow_str]:
-                    if old_cache.get(key, []) != new_cache.get(key, []):
-                        has_changes = True
-                        break
-                        
+                if old_cache.get(key, []) != SCHEDULE_CACHE.get(key, []):
+                    has_changes = True
+                    break
             if has_changes:
                 await send_notifications()
                 
@@ -566,7 +558,6 @@ async def render_list_menu(entities, type_prefix, is_teacher):
     title = "Выберите преподавателя" if is_teacher else "Выберите группу"
     return f"<b>{title}</b>", kb.as_markup()
 
-
 # --- ХЕНДЛЕРЫ ---
 
 @dp.message(Command("start"))
@@ -681,9 +672,20 @@ async def handle_refresh(call: CallbackQuery):
         await call.answer("Обновление уже идет, подожди...", show_alert=True)
         return
         
+    entity_encoded = call.data.split(":", 1)[1]
+    
+    # Если кэш обновлялся недавно, просим подтверждение
     if time.time() - LAST_GLOBAL_UPDATE < 300:
         wait_mins = int((300 - (time.time() - LAST_GLOBAL_UPDATE)) / 60) + 1
-        await call.answer(f"Кэш актуален (обновлен недавно). Следующее через {wait_mins} мин.", show_alert=True)
+        
+        text = f"<b>Подтверждение</b>\n\nКэш обновлялся недавно (осталось ждать {wait_mins} мин.).\nТочно обновить данные с сайта?"
+        kb = InlineKeyboardBuilder()
+        kb.row(
+            types.InlineKeyboardButton(text="Да, обновить", callback_data=f"confirm:{entity_encoded}"),
+            types.InlineKeyboardButton(text="Отмена", callback_data=f"cancel:{entity_encoded}")
+        )
+        await call.message.edit_text(text, reply_markup=kb.as_markup(), parse_mode="HTML")
+        await call.answer()
         return
         
     await call.answer("Запускаю глобальное обновление...")
@@ -693,6 +695,27 @@ async def handle_refresh(call: CallbackQuery):
     
     if ACTIVE_MESSAGES:
         await refresh_active_messages()
+
+@dp.callback_query(F.data.startswith("confirm:"))
+async def handle_confirm_refresh(call: CallbackQuery):
+    await call.answer("Обновляю данные...")
+    
+    await update_cache(notify=True)
+    LAST_GLOBAL_UPDATE = time.time()
+    
+    if ACTIVE_MESSAGES:
+        await refresh_active_messages()
+
+@dp.callback_query(F.data.startswith("cancel:"))
+async def handle_cancel_refresh(call: CallbackQuery):
+    # Восстанавливаем прошлый вид
+    user_id = call.from_user.id
+    if user_id in ACTIVE_MESSAGES:
+        data = ACTIVE_MESSAGES[user_id]
+        target_date = datetime.strptime(data['date_str'], "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
+        text, markup = await render_schedule(target_date, data['entity'], data['is_teacher'], user_id=user_id)
+        await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await call.answer("Отменено")
 
 @dp.callback_query(F.data.startswith("toggle:"))
 async def handle_toggle_notif(call: CallbackQuery):
@@ -715,7 +738,7 @@ async def handle_toggle_notif(call: CallbackQuery):
     save_state()
 
 async def main():
-    logging.info("Бот запущен. Загружаю кэш...")
+    logging.info("Бот запущен. Загружаю базовый кэш...")
     load_state()
     await update_cache(notify=False)
     
