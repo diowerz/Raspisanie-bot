@@ -469,11 +469,10 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
             info_lines = []
             if is_teacher:
                 if les.get('group'):
-                    info_lines.append(les['group']) # Выводим группу для препода
-else:
-    if les.get('teacher'):
-        info_lines.append(les['teacher'])
-                    
+                    info_lines.append(les['group'])
+            else:
+                if les.get('teacher'):
+                    info_lines.append(les['teacher'])
                 
             if les.get('cabinet'): 
                 info_lines.append(fmt_cabinet(les['cabinet']))
@@ -726,4 +725,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-                                      
