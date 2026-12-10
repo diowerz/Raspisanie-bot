@@ -72,15 +72,23 @@ def load_state():
     except Exception as e:
         logging.error(f"Ошибка при загрузке состояния: {e}")
 
-
+def save_state():
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        data = {
+            'messages': {str(k): v for k, v in ACTIVE_MESSAGES.items()},
+            'subscribers': list(SUBSCRIBERS)
+        }
+        with open(MESSAGES_FILE, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        logging.error(f"Ошибка при сохранении состояния: {e}")
 
 def load_schedule_cache():
-    """Загружает последний подтверждённый снимок расписания с диска."""
     global SCHEDULE_CACHE, BELL_TIMES
     try:
         os.makedirs(DATA_DIR, exist_ok=True)
         if not os.path.exists(SCHEDULE_CACHE_FILE):
-            logging.info("Сохранённого кэша расписания нет: первая загрузка станет базовой.")
             return
 
         with open(SCHEDULE_CACHE_FILE, 'r', encoding='utf-8') as f:
@@ -107,9 +115,7 @@ def load_schedule_cache():
     except Exception as e:
         logging.error(f"Ошибка загрузки кэша расписания: {e}")
 
-
 def save_schedule_cache():
-    """Атомарно сохраняет подтверждённый кэш, включая пустые дни."""
     try:
         os.makedirs(DATA_DIR, exist_ok=True)
         entries = []
@@ -128,19 +134,6 @@ def save_schedule_cache():
         os.replace(temp_file, SCHEDULE_CACHE_FILE)
     except Exception as e:
         logging.error(f"Ошибка сохранения кэша расписания: {e}")
-
-
-def save_state():
-    try:
-        os.makedirs(DATA_DIR, exist_ok=True)
-        data = {
-            'messages': {str(k): v for k, v in ACTIVE_MESSAGES.items()},
-            'subscribers': list(SUBSCRIBERS)
-        }
-        with open(MESSAGES_FILE, 'w', encoding='utf-8') as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        logging.error(f"Ошибка при сохранении состояния: {e}")
 
 # --- ВСПОМОГАТЕЛЬНЫЕ ---
 def now_samara():
@@ -165,7 +158,6 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
     try:
         r = requests.get(url, headers=HEADERS, timeout=15, proxies=PROXIES, verify=False)
         r.encoding = "utf-8"
-        # Если сайт/прокси вернул ошибку, возвращаем None (не трогаем кэш)
         if r.status_code in (403, 429) or r.status_code >= 500: return None
     except Exception as e:
         logging.error(f"Proxy/Net error: {e}")
@@ -313,7 +305,6 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
 
 # --- УМНОЕ СРАВНЕНИЕ ---
 def compare_lessons(old_lessons, new_lessons):
-    """Сравнивает содержимое занятий независимо от порядка карточек."""
     def signature(lessons):
         result = []
         for lesson in lessons:
@@ -344,6 +335,7 @@ async def get_schedule_for_date(target_date, entity, is_teacher=False):
             for les in lessons:
                 BELL_TIMES.add(les['start_time'].strftime("%H:%M"))
                 BELL_TIMES.add(les['end_time'].strftime("%H:%M"))
+            save_schedule_cache()
         else:
             return []
     return SCHEDULE_CACHE.get(key, [])
@@ -353,7 +345,7 @@ async def update_cache(notify=False):
     async with UPDATE_LOCK:
         if IS_UPDATING: return False
         IS_UPDATING = True
-        logging.info("Базовое обновление кэша (главная группа, 7 дней)...")
+        logging.info("Базовое обновление кэша (главная группа, 4 дня)...")
         
         old_cache = SCHEDULE_CACHE.copy()
         
@@ -361,7 +353,8 @@ async def update_cache(notify=False):
         keys = []
         
         main_group = GROUPS[0]
-        for i in range(0, 7):
+        # ИСПРАВЛЕНО: 4 дня вперед (0, 1, 2, 3)
+        for i in range(0, 4):
             date = now_samara() + timedelta(days=i)
             key = (main_group, date.strftime("%Y-%m-%d"))
             keys.append(key)
@@ -370,10 +363,11 @@ async def update_cache(notify=False):
         results = await asyncio.gather(*tasks)
         
         has_changes = False
+        checked_any = False
         for key, result in zip(keys, results):
             if result is None: continue 
+            checked_any = True
             
-            # Нет старого снимка — это первая загрузка даты, а не изменение.
             if notify and key in old_cache and not compare_lessons(old_cache[key], result):
                 has_changes = True
                 
@@ -383,7 +377,11 @@ async def update_cache(notify=False):
                 BELL_TIMES.add(les['end_time'].strftime("%H:%M"))
         
         save_schedule_cache()
-        LAST_GLOBAL_UPDATE = time.time()
+        
+        # ИСПРАВЛЕНО: Время обновляется всегда, если запрос прошел успешно
+        if checked_any:
+            LAST_GLOBAL_UPDATE = time.time()
+            
         IS_UPDATING = False
 
         if notify and has_changes:
@@ -395,15 +393,16 @@ async def update_targeted_cache(entities_to_update):
     global LAST_GLOBAL_UPDATE, BELL_TIMES
     
     updated_any = False
+    checked_any = False
     
     for entity, is_teacher, date_str in entities_to_update:
         date_obj = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
         new_lessons = await asyncio.to_thread(fetch_day_data_sync, date_obj, entity, is_teacher)
         
         if new_lessons is None: continue
+        checked_any = True
         
         key = (entity, date_str)
-        # Если этой даты ещё не было в кэше, просто создаём базовый снимок.
         if key not in SCHEDULE_CACHE:
             SCHEDULE_CACHE[key] = new_lessons
             for les in new_lessons:
@@ -420,91 +419,12 @@ async def update_targeted_cache(entities_to_update):
                 BELL_TIMES.add(les['end_time'].strftime("%H:%M"))
                 
     save_schedule_cache()
-    if updated_any:
+    
+    # ИСПРАВЛЕНО: Время обновляется, если хотя бы один запрос дошел до сайта
+    if checked_any:
         LAST_GLOBAL_UPDATE = time.time()
         
     return updated_any
-
-async def update_all_schedules(days=7):
-    """
-    Принудительно проверяет расписание всех групп и преподавателей.
-    Первичная загрузка отсутствующей даты создаёт базовый снимок и не считается изменением.
-    Дополнительно проверяются даты, открытые у пользователей, даже если они вне диапазона days.
-    """
-    global LAST_GLOBAL_UPDATE, IS_UPDATING
-
-    async with UPDATE_LOCK:
-        if IS_UPDATING:
-            return None
-        IS_UPDATING = True
-        try:
-            today = now_samara().date()
-            targets = {}
-
-            for offset in range(days):
-                date_str = (today + timedelta(days=offset)).strftime("%Y-%m-%d")
-                date_obj = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
-                for group in GROUPS:
-                    targets[(group, date_str)] = (date_obj, group, False)
-                for teacher in TEACHERS:
-                    targets[(teacher, date_str)] = (date_obj, teacher, True)
-
-            # Не пропускаем выбранные пользователями даты за пределами ближайших 7 дней.
-            for data in ACTIVE_MESSAGES.values():
-                entity = data['entity']
-                date_str = data['date_str']
-                is_teacher = data['is_teacher']
-                date_obj = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
-                targets[(entity, date_str)] = (date_obj, entity, is_teacher)
-
-            changed_count = 0
-            loaded_count = 0
-            semaphore = asyncio.Semaphore(8)
-
-            async def fetch_target(key, target):
-                date_obj, entity, is_teacher = target
-                async with semaphore:
-                    result = await asyncio.to_thread(
-                        fetch_day_data_sync, date_obj, entity, is_teacher
-                    )
-                return key, result
-
-            fetched = await asyncio.gather(
-                *(fetch_target(key, target) for key, target in targets.items())
-            )
-
-            for key, new_lessons in fetched:
-                # Ошибка сайта/прокси — старый снимок не трогаем.
-                if new_lessons is None:
-                    continue
-
-                loaded_count += 1
-                if key not in SCHEDULE_CACHE:
-                    # Нет старой версии: это первая загрузка, не изменение.
-                    SCHEDULE_CACHE[key] = new_lessons
-                else:
-                    old_lessons = SCHEDULE_CACHE[key]
-                    if not compare_lessons(old_lessons, new_lessons):
-                        changed_count += 1
-                        SCHEDULE_CACHE[key] = new_lessons
-
-                for lesson in new_lessons:
-                    BELL_TIMES.add(lesson['start_time'].strftime("%H:%M"))
-                    BELL_TIMES.add(lesson['end_time'].strftime("%H:%M"))
-
-            save_schedule_cache()
-            LAST_GLOBAL_UPDATE = time.time()
-
-            if changed_count:
-                await send_notifications()
-
-            if ACTIVE_MESSAGES:
-                await refresh_active_messages()
-
-            return {"loaded": loaded_count, "changed": changed_count}
-        finally:
-            IS_UPDATING = False
-
 
 async def get_actual_start_date(entity, is_teacher=False):
     today = now_samara()
@@ -559,49 +479,47 @@ async def refresh_active_messages():
             logging.error(f"Ошибка при обновлении сообщения {user_id}: {e}")
 
 async def background_scheduler():
-    """Обновляет активные расписания раз в час и в моменты звонков."""
     logging.info("Планировщик звонков и ежечасного обновления запущен.")
     await asyncio.sleep(10)
-
+    
     last_updated_hour = -1
-
+    
     while True:
         try:
             now = now_samara()
             current_time_str = now.strftime("%H:%M")
+            
             is_bell = current_time_str in BELL_TIMES
             is_new_hour = now.hour != last_updated_hour
-
+            
             if is_bell or is_new_hour:
-                logging.info(
-                    f"Сработал триггер (звонок: {is_bell}, новый час: {is_new_hour}). "
-                    "Обновляю активные расписания..."
-                )
+                logging.info(f"Сработал триггер (звонок: {is_bell}, новый час: {is_new_hour}). Обновляю...")
+                
                 last_updated_hour = now.hour
-
-                unique_targets = {
-                    (data['entity'], data['is_teacher'], data['date_str'])
-                    for data in ACTIVE_MESSAGES.values()
-                }
-
+                
+                unique_targets = set()
+                for data in ACTIVE_MESSAGES.values():
+                    unique_targets.add((data['entity'], data['is_teacher'], data['date_str']))
+                
                 has_changes = False
                 if unique_targets:
                     has_changes = await update_targeted_cache(unique_targets)
-
+                
                 if has_changes:
                     await send_notifications()
-
+                
                 if ACTIVE_MESSAGES:
                     await refresh_active_messages()
-
-                await asyncio.sleep(60 if is_bell else 30)
+                
+                if is_bell:
+                    await asyncio.sleep(60)
+                else:
+                    await asyncio.sleep(30)
             else:
                 await asyncio.sleep(15)
-
         except Exception as e:
             logging.error(f"Ошибка в планировщике: {e}")
             await asyncio.sleep(30)
-
 
 # --- РЕНДЕР ---
 async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
@@ -754,39 +672,36 @@ async def cmd_start(message: types.Message):
 
 @dp.message(Command("raspupdate"))
 async def cmd_raspupdate(message: types.Message):
-    """Ручное глобальное обновление по команде /raspupdate из любого чата."""
+    """Работает точно так же, как кнопка Обновить"""
+    global LAST_GLOBAL_UPDATE, IS_UPDATING
+    
     if IS_UPDATING:
-        await message.reply("Глобальное обновление уже выполняется. Подожди завершения.")
+        await message.reply("Обновление уже идет, подожди...")
         return
-
-    status = await message.reply(
-        "Запускаю глобальное обновление расписания всех групп и преподавателей..."
-    )
-    result = await update_all_schedules(days=7)
-
-    if result is None:
-        await status.edit_text("Обновление уже выполняется. Повторный запуск не нужен.")
-        return
-
-    await status.edit_text(
-        "Глобальное обновление завершено.\\n"
-        f"Проверено расписаний: {result['loaded']}\\n"
-        f"Реальных изменений найдено: {result['changed']}\\n"
-        "Открытые расписания пользователей обновлены."
-    )
-
+        
+    await message.reply("Запускаю глобальное обновление...")
+    
+    await update_cache(notify=True)
+    LAST_GLOBAL_UPDATE = time.time()
+    
+    if ACTIVE_MESSAGES:
+        await refresh_active_messages()
 
 @dp.message(F.chat.id == SIGNAL_CHAT_ID, F.text.contains("#ipek_update"))
 async def handle_signal(message: types.Message):
-    await message.reply("Проверяю расписание всех групп и преподавателей...")
-    result = await update_all_schedules(days=7)
-    if result is None:
-        await message.reply("Глобальное обновление уже выполняется.")
-    else:
-        await message.reply(
-            f"Проверено расписаний: {result['loaded']}. "
-            f"Реальных изменений: {result['changed']}."
-        )
+    global LAST_GLOBAL_UPDATE, IS_UPDATING
+    
+    if IS_UPDATING:
+        await message.reply("Обновление уже идет...")
+        return
+
+    await message.reply("Проверяю расписание на изменения...")
+    
+    await update_cache(notify=True)
+    LAST_GLOBAL_UPDATE = time.time()
+    
+    if ACTIVE_MESSAGES:
+        await refresh_active_messages()
 
 @dp.callback_query(F.data == "ignore")
 async def ignore_cb(call: CallbackQuery):
@@ -902,6 +817,7 @@ async def handle_refresh(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("confirm:"))
 async def handle_confirm_refresh(call: CallbackQuery):
+    global LAST_GLOBAL_UPDATE
     await call.answer("Обновляю данные...")
     
     await update_cache(notify=True)
