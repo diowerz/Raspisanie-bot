@@ -21,7 +21,10 @@ from aiogram.exceptions import TelegramBadRequest
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # --- НАСТРОЙКИ ---
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "9229055132:AAFfJYIybGT8HT0SPRISjcJT0VNWPFZtxh8")
+BOT_TOKEN = os.environ.get("BOT_TOKEN")
+if not BOT_TOKEN:
+    raise ValueError("Ошибка: Переменная BOT_TOKEN не найдена в настройках хостинга!")
+    
 BASE_URL = "https://www.pilot-ipek.ru"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
