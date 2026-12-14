@@ -20,7 +20,7 @@ from aiogram.exceptions import TelegramBadRequest
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-# --- НАСТРОЙКИ (ТОЛЬКО ИЗ ПЕРЕМЕННЫХ ОКРУЖЕНИЯ) ---
+# --- НАСТРОЙКИ ---
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 if not BOT_TOKEN:
     raise ValueError("Переменная BOT_TOKEN не задана!")
@@ -29,7 +29,8 @@ BASE_URL = "https://www.pilot-ipek.ru"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
 }
-PROXY_URL = os.environ.get("PROXY_URL", "")
+# Прокси оставлен как в твоем исходнике, так как он там был жестко прописан
+PROXY_URL = "socks5h://gzvzPo:ewKq1V@95.181.157.71:8000"
 PROXIES = {"http": PROXY_URL, "https": PROXY_URL} if PROXY_URL else None
 
 GROUPS = ["И-26-1", "С-26-1", "И-26-3", "М-26-1", "О-26-1"]
@@ -58,13 +59,13 @@ dp = Dispatcher()
 
 SCHEDULE_CACHE = {}
 SUBSCRIBERS = set()
-LAST_NOTIF_MSG = {}
+LAST_NOTIF_MSGS = {}  # {user_id: [msg_id1, msg_id2]} — СПИСОК для полного удаления
 ACTIVE_MESSAGES = {}
 BELL_TIMES = set()
 LAST_GLOBAL_UPDATE = 0
 IS_UPDATING = False
 UPDATE_LOCK = asyncio.Lock()
-USER_SETTINGS = {}
+USER_SETTINGS = {}  # {user_id: {"main_group": "...", "notif_enabled": True}}
 
 # --- СОХРАНЕНИЕ СОСТОЯНИЯ ---
 DATA_DIR = os.getenv('DATA_DIR', '/app/data')
@@ -122,6 +123,15 @@ def set_user_main_group(user_id: int, group: str):
     if user_id not in USER_SETTINGS:
         USER_SETTINGS[user_id] = {}
     USER_SETTINGS[user_id]["main_group"] = group
+    save_user_settings()
+
+def get_user_notif_enabled(user_id: int) -> bool:
+    return USER_SETTINGS.get(user_id, {}).get("notif_enabled", True)
+
+def set_user_notif_enabled(user_id: int, enabled: bool):
+    if user_id not in USER_SETTINGS:
+        USER_SETTINGS[user_id] = {}
+    USER_SETTINGS[user_id]["notif_enabled"] = enabled
     save_user_settings()
 
 def load_schedule_cache():
@@ -448,16 +458,35 @@ async def update_targeted_cache(entities_to_update, user_id=None):
                 
     save_schedule_cache()
     if checked_any: LAST_GLOBAL_UPDATE = time.time()
-    # Уведомления не отправляем — только планировщик/кнопки
     return [], []
 
 async def get_actual_start_date(entity, is_teacher=False):
-    today = now_samara()
-    lessons = await get_schedule_for_date(today, entity, is_teacher)
-    now_time = today.time()
-    if lessons and any(les['end_time'] > now_time for les in lessons):
-        return today
-    return _shift_date(today, 1)
+    """Ищет ближайший день с парами, используя ТОЛЬКО кэш (4 дня). Не лезет на сайт."""
+    today = now_samara().replace(hour=0, minute=0, second=0, microsecond=0)
+    now_time = now_samara().time()
+    
+    # Проверяем только 4 дня вперёд (диапазон кэша)
+    for i in range(4):
+        check_date = today + timedelta(days=i)
+        key = (entity, check_date.strftime("%Y-%m-%d"))
+        
+        # Берём ТОЛЬКО из кэша, на сайт не лезем
+        lessons = SCHEDULE_CACHE.get(key, [])
+        
+        if not lessons:
+            continue
+        
+        # Если это сегодня — проверяем, есть ли ещё не прошедшие пары
+        if i == 0:
+            if any(les['end_time'] > now_time for les in lessons):
+                return check_date
+            continue
+        
+        # Нашли день с парами — возвращаем
+        return check_date
+    
+    # Если в кэше ничего нет — возвращаем сегодня (без запросов к сайту)
+    return today
 
 async def send_notifications(new_dates, changed_dates, target_group=None):
     """Отправляет уведомления. Вызывается ТОЛЬКО из handle_webhook."""
@@ -471,17 +500,24 @@ async def send_notifications(new_dates, changed_dates, target_group=None):
     logging.info(f"Рассылка уведомлений ({target_group}): {text}")
     
     for user_id in list(SUBSCRIBERS):
+        # Проверяем настройки пользователя
+        if not get_user_notif_enabled(user_id):
+            continue
         if target_group and get_user_main_group(user_id) != target_group:
             continue
             
         try:
-            if user_id in LAST_NOTIF_MSG:
-                try: await bot.delete_message(user_id, LAST_NOTIF_MSG[user_id])
-                except: pass
-                LAST_NOTIF_MSG.pop(user_id, None)
+            # Удаляем ВСЕ предыдущие уведомления этого пользователя
+            if user_id in LAST_NOTIF_MSGS:
+                for msg_id in LAST_NOTIF_MSGS[user_id]:
+                    try:
+                        await bot.delete_message(user_id, msg_id)
+                    except Exception:
+                        pass
+                LAST_NOTIF_MSGS.pop(user_id, None)
             
             msg = await bot.send_message(user_id, text)
-            LAST_NOTIF_MSG[user_id] = msg.message_id
+            LAST_NOTIF_MSGS[user_id] = [msg.message_id]
             await asyncio.sleep(0.05)
         except Exception:
             pass
@@ -626,20 +662,30 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
     
     builder.row(types.InlineKeyboardButton(text="Настройки", callback_data=f"settings:{entity_encoded}"))
     
-    is_subscribed = user_id in SUBSCRIBERS if user_id else False
-    notif_text = "Уведомления: [Вкл]" if is_subscribed else "Уведомления: [Выкл]"
-    builder.row(types.InlineKeyboardButton(text=notif_text, callback_data=f"toggle:{target_date.strftime('%Y-%m-%d')}:{entity_encoded}"))
+    # Кнопка уведомлений УБРАНА отсюда — теперь только в настройках
     
     return text, builder.as_markup()
 
 async def render_settings(user_id, entity_encoded):
     current_group = get_user_main_group(user_id)
+    notif_enabled = get_user_notif_enabled(user_id)
+    
     kb = InlineKeyboardBuilder()
+    
+    # Выбор группы
+    kb.row(types.InlineKeyboardButton(text="— Основная группа —", callback_data="ignore"))
     for g in GROUPS:
         btn_text = f"[ {g} ]" if g == current_group else g
         kb.row(types.InlineKeyboardButton(text=btn_text, callback_data=f"set_group:{g}:{entity_encoded}"))
+    
+    # Переключатель уведомлений
+    kb.row(types.InlineKeyboardButton(text="— Уведомления —", callback_data="ignore"))
+    notif_text = "Уведомления: [Вкл]" if notif_enabled else "Уведомления: [Выкл]"
+    kb.row(types.InlineKeyboardButton(text=notif_text, callback_data=f"toggle_notif:{entity_encoded}"))
+    
     kb.row(types.InlineKeyboardButton(text="Назад", callback_data=f"back_settings:{entity_encoded}"))
-    text = f"<b>Настройки уведомлений</b>\n\nОсновная группа: <b>{current_group}</b>\n\nВыберите группу для уведомлений:"
+    
+    text = f"<b>Настройки</b>\n\nОсновная группа: <b>{current_group}</b>\nУведомления: {'включены' if notif_enabled else 'выключены'}\n\nВыберите группу для расписания и уведомлений:"
     return text, kb.as_markup()
 
 async def render_calendar(year, month, entity_encoded):
@@ -759,18 +805,17 @@ async def handle_date_select(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("actual:"))
 async def handle_actual_date(call: CallbackQuery):
-    entity_encoded = call.data.split(":", 1)[1]
-    is_teacher = entity_encoded.startswith("t:")
-    entity = entity_encoded.split(":", 1)[1]
+    """К текущему — всегда возвращает к основной группе из настроек, ищет ближайший день с парами."""
+    user_id = call.from_user.id
+    main_group = get_user_main_group(user_id)
     
-    if not is_teacher:
-        entity = get_user_main_group(call.from_user.id)
+    # Ищем ближайший день с парами для основной группы (только по кэшу!)
+    actual_date = await get_actual_start_date(main_group, False)
     
-    actual_date = await get_actual_start_date(entity, is_teacher)
-    text, markup = await render_schedule(actual_date, entity, is_teacher, user_id=call.from_user.id)
+    text, markup = await render_schedule(actual_date, main_group, False, user_id=user_id)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
-    ACTIVE_MESSAGES[call.from_user.id] = {
-        'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher, 'date_str': actual_date.strftime("%Y-%m-%d")
+    ACTIVE_MESSAGES[user_id] = {
+        'msg_id': call.message.message_id, 'entity': main_group, 'is_teacher': False, 'date_str': actual_date.strftime("%Y-%m-%d")
     }
     save_state()
     await call.answer()
@@ -914,6 +959,18 @@ async def handle_set_group(call: CallbackQuery):
     text, markup = await render_settings(call.from_user.id, entity_encoded)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
 
+@dp.callback_query(F.data.startswith("toggle_notif:"))
+async def handle_toggle_notif_settings(call: CallbackQuery):
+    """Переключение уведомлений из настроек."""
+    user_id = call.from_user.id
+    entity_encoded = call.data.split(":", 1)[1]
+    current = get_user_notif_enabled(user_id)
+    set_user_notif_enabled(user_id, not current)
+    new_state = "включены" if not current else "выключены"
+    await call.answer(f"Уведомления {new_state}", show_alert=True)
+    text, markup = await render_settings(user_id, entity_encoded)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+
 @dp.callback_query(F.data.startswith("back_settings:"))
 async def handle_back_settings(call: CallbackQuery):
     entity_encoded = call.data.split(":", 1)[1]
@@ -926,20 +983,11 @@ async def handle_back_settings(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("toggle:"))
 async def handle_toggle_notif(call: CallbackQuery):
-    user_id = call.from_user.id
-    if user_id in SUBSCRIBERS:
-        SUBSCRIBERS.remove(user_id)
-        await call.answer("Вы отписались от уведомлений", show_alert=True)
-    else:
-        SUBSCRIBERS.add(user_id)
-        await call.answer("Вы подписались на уведомления", show_alert=True)
-    _, date_str, entity_encoded = call.data.split(":", 2)
-    target_date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
-    is_teacher = entity_encoded.startswith("t:")
-    entity = entity_encoded.split(":", 1)[1]
-    text, markup = await render_schedule(target_date, entity, is_teacher, user_id=user_id)
+    """Старый хендлер — теперь просто перенаправляет в настройки."""
+    entity_encoded = call.data.split(":", 2)[2]
+    text, markup = await render_settings(call.from_user.id, entity_encoded)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
-    save_state()
+    await call.answer("Уведомления теперь в настройках")
 
 async def main():
     logging.info("Бот запущен. Загружаю кэш...")
