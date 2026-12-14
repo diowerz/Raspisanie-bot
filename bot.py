@@ -64,7 +64,7 @@ BELL_TIMES = set()
 LAST_GLOBAL_UPDATE = 0
 IS_UPDATING = False
 UPDATE_LOCK = asyncio.Lock()
-USER_SETTINGS = {}  # {user_id: {"main_group": "И-26-1"}}
+USER_SETTINGS = {}
 
 # --- СОХРАНЕНИЕ СОСТОЯНИЯ ---
 DATA_DIR = os.getenv('DATA_DIR', '/app/data')
@@ -174,7 +174,6 @@ def now_samara():
     return datetime.now(SAMARA_TZ)
 
 def _shift_date(d, delta):
-    """Сдвиг даты с пропуском воскресенья."""
     result = d + timedelta(days=delta)
     while result.weekday() == 6:
         result += timedelta(days=delta)
@@ -384,6 +383,7 @@ async def get_schedule_for_date(target_date, entity, is_teacher=False):
     return SCHEDULE_CACHE.get(key, [])
 
 async def update_cache(notify=False, user_id=None):
+    """notify=True — отправлять уведомления (только от MacroDroid)."""
     global LAST_GLOBAL_UPDATE, IS_UPDATING, BELL_TIMES
     async with UPDATE_LOCK:
         if IS_UPDATING: return [], []
@@ -430,12 +430,9 @@ async def update_cache(notify=False, user_id=None):
         return new_dates, changed_dates
 
 async def update_targeted_cache(entities_to_update, user_id=None):
+    """Обновляет кэш для конкретных сущностей. Уведомления НЕ отправляет."""
     global LAST_GLOBAL_UPDATE, BELL_TIMES
-    new_dates = []
-    changed_dates = []
     checked_any = False
-    
-    main_group = get_user_main_group(user_id) if user_id else None
     
     for entity, is_teacher, date_str in entities_to_update:
         date_obj = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
@@ -444,27 +441,15 @@ async def update_targeted_cache(entities_to_update, user_id=None):
         checked_any = True
         
         key = (entity, date_str)
-        old_lessons = SCHEDULE_CACHE.get(key)
         SCHEDULE_CACHE[key] = new_lessons
         for les in new_lessons:
             BELL_TIMES.add(les['start_time'].strftime('%H:%M'))
             BELL_TIMES.add(les['end_time'].strftime('%H:%M'))
-            
-        # Проверяем изменения только если это основная группа пользователя
-        if main_group and entity == main_group and not is_teacher:
-            if old_lessons is None:
-                new_dates.append(date_str)
-            elif not compare_lessons(old_lessons, new_lessons):
-                changed_dates.append(date_str)
-        elif user_id is None: # Глобальное обновление (планировщик)
-            if old_lessons is None:
-                new_dates.append(date_str)
-            elif not compare_lessons(old_lessons, new_lessons):
-                changed_dates.append(date_str)
                 
     save_schedule_cache()
     if checked_any: LAST_GLOBAL_UPDATE = time.time()
-    return new_dates, changed_dates
+    # Уведомления не отправляем — только планировщик/кнопки
+    return [], []
 
 async def get_actual_start_date(entity, is_teacher=False):
     today = now_samara()
@@ -475,6 +460,7 @@ async def get_actual_start_date(entity, is_teacher=False):
     return _shift_date(today, 1)
 
 async def send_notifications(new_dates, changed_dates, target_group=None):
+    """Отправляет уведомления. Вызывается ТОЛЬКО из handle_webhook."""
     if not new_dates and not changed_dates: return
     
     messages = []
@@ -485,7 +471,6 @@ async def send_notifications(new_dates, changed_dates, target_group=None):
     logging.info(f"Рассылка уведомлений ({target_group}): {text}")
     
     for user_id in list(SUBSCRIBERS):
-        # Фильтр: отправляем только если target_group совпадает с основной группой пользователя
         if target_group and get_user_main_group(user_id) != target_group:
             continue
             
@@ -546,12 +531,8 @@ async def background_scheduler():
                 for data in ACTIVE_MESSAGES.values():
                     unique_targets.add((data['entity'], data['is_teacher'], data['date_str']))
                 
-                new_dates, changed_dates = [], []
                 if unique_targets:
-                    new_dates, changed_dates = await update_targeted_cache(unique_targets)
-                
-                if new_dates or changed_dates:
-                    await send_notifications(new_dates, changed_dates, target_group=None)
+                    await update_targeted_cache(unique_targets)
                     
                 if ACTIVE_MESSAGES:
                     await refresh_active_messages()
@@ -564,9 +545,10 @@ async def background_scheduler():
             await asyncio.sleep(30)
 
 async def handle_webhook(request):
+    """POST от MacroDroid -> обновление С УВЕДОМЛЕНИЯМИ."""
     try:
         logging.info("Получен вебхук от MacroDroid!")
-        await update_cache(notify=True)
+        await update_cache(notify=True)  # <-- ТОЛЬКО ЗДЕСЬ notify=True
         if ACTIVE_MESSAGES: await refresh_active_messages()
         return web.Response(text="OK")
     except Exception as e:
@@ -660,7 +642,6 @@ async def render_settings(user_id, entity_encoded):
     text = f"<b>Настройки уведомлений</b>\n\nОсновная группа: <b>{current_group}</b>\n\nВыберите группу для уведомлений:"
     return text, kb.as_markup()
 
-# --- КАЛЕНДАРЬ И СПИСКИ ---
 async def render_calendar(year, month, entity_encoded):
     kb = InlineKeyboardBuilder()
     pm = month - 1 if month > 1 else 12
@@ -724,14 +705,14 @@ async def cmd_raspupdate(message: types.Message):
         await message.reply("Обновление уже идет...")
         return
     await message.reply("Запускаю глобальное обновление...")
-    await update_cache(notify=True, user_id=message.from_user.id)
+    await update_cache(notify=False, user_id=message.from_user.id)  # БЕЗ уведомлений
     if ACTIVE_MESSAGES: await refresh_active_messages()
 
 @dp.message(F.chat.id == SIGNAL_CHAT_ID, F.text.contains("#ipek_update"))
 async def handle_signal(message: types.Message):
     global IS_UPDATING
     if IS_UPDATING: return
-    await update_cache(notify=True)
+    await update_cache(notify=False)  # БЕЗ уведомлений
     if ACTIVE_MESSAGES: await refresh_active_messages()
 
 @dp.callback_query(F.data == "ignore")
@@ -832,7 +813,7 @@ async def handle_refresh(call: CallbackQuery):
         await call.answer()
         return
     await call.answer("Запускаю глобальное обновление...")
-    await update_cache(notify=True, user_id=call.from_user.id)
+    await update_cache(notify=False, user_id=call.from_user.id)  # БЕЗ уведомлений
     LAST_GLOBAL_UPDATE = time.time()
     if ACTIVE_MESSAGES: await refresh_active_messages()
 
@@ -840,7 +821,7 @@ async def handle_refresh(call: CallbackQuery):
 async def handle_confirm_refresh(call: CallbackQuery):
     global LAST_GLOBAL_UPDATE
     await call.answer("Обновляю данные...")
-    await update_cache(notify=True, user_id=call.from_user.id)
+    await update_cache(notify=False, user_id=call.from_user.id)  # БЕЗ уведомлений
     LAST_GLOBAL_UPDATE = time.time()
     if ACTIVE_MESSAGES: await refresh_active_messages()
 
@@ -870,12 +851,8 @@ async def handle_refresh_day(call: CallbackQuery):
         return
     
     await call.answer("Обновляю выбранный день...")
-    new_dates, changed_dates = await update_targeted_cache([(entity, is_teacher, date_str)], user_id=call.from_user.id)
+    await update_targeted_cache([(entity, is_teacher, date_str)], user_id=call.from_user.id)  # БЕЗ уведомлений
     LAST_GLOBAL_UPDATE = time.time()
-    
-    if new_dates or changed_dates:
-        grp_for_notif = entity if not is_teacher else None
-        await send_notifications(new_dates, changed_dates, target_group=grp_for_notif)
     
     target_date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
     text, markup = await render_schedule(target_date, entity, is_teacher, user_id=call.from_user.id)
@@ -897,12 +874,8 @@ async def handle_confirm_day(call: CallbackQuery):
     entity = entity_encoded.split(":", 1)[1]
     
     await call.answer("Обновляю выбранный день...")
-    new_dates, changed_dates = await update_targeted_cache([(entity, is_teacher, date_str)], user_id=call.from_user.id)
+    await update_targeted_cache([(entity, is_teacher, date_str)], user_id=call.from_user.id)  # БЕЗ уведомлений
     LAST_GLOBAL_UPDATE = time.time()
-    
-    if new_dates or changed_dates:
-        grp_for_notif = entity if not is_teacher else None
-        await send_notifications(new_dates, changed_dates, target_group=grp_for_notif)
     
     target_date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
     text, markup = await render_schedule(target_date, entity, is_teacher, user_id=call.from_user.id)
