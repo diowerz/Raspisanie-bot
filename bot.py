@@ -32,7 +32,7 @@ HEADERS = {
 PROXY_URL = os.environ.get("PROXY_URL", "")
 PROXIES = {"http": PROXY_URL, "https": PROXY_URL} if PROXY_URL else None
 
-GROUPS = ["И-26-1", "С-26-1", "И-26-3", "М-26-1", "О-26-1", "Ю-26-2"]
+GROUPS = ["И-26-1", "С-26-1", "И-26-3", "М-26-1", "О-26-1"]
 TEACHERS = [
     "Волкова", "Гончаренко", "Ефремова", "Михайлова",
     "Кузнецова", "Перевозчиков", "Рахимьянова", "Созонова",
@@ -64,11 +64,13 @@ BELL_TIMES = set()
 LAST_GLOBAL_UPDATE = 0
 IS_UPDATING = False
 UPDATE_LOCK = asyncio.Lock()
+USER_SETTINGS = {}  # {user_id: {"main_group": "И-26-1"}}
 
 # --- СОХРАНЕНИЕ СОСТОЯНИЯ ---
 DATA_DIR = os.getenv('DATA_DIR', '/app/data')
 MESSAGES_FILE = os.path.join(DATA_DIR, 'active_messages.json')
 SCHEDULE_CACHE_FILE = os.path.join(DATA_DIR, 'schedule_cache.json')
+USER_SETTINGS_FILE = os.path.join(DATA_DIR, 'user_settings.json')
 
 def load_state():
     global ACTIVE_MESSAGES, SUBSCRIBERS
@@ -94,6 +96,38 @@ def save_state():
             json.dump(data, f, ensure_ascii=False, indent=2)
     except Exception as e:
         logging.error(f"Ошибка при сохранении состояния: {e}")
+
+def load_user_settings():
+    global USER_SETTINGS
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        if os.path.exists(USER_SETTINGS_FILE):
+            with open(USER_SETTINGS_FILE, 'r', encoding='utf-8') as f:
+                USER_SETTINGS = json.load(f)
+            logging.info(f"Загружены настройки пользователей: {len(USER_SETTINGS)}")
+    except Exception as e:
+        logging.error(f"Ошибка загрузки настроек пользователей: {e}")
+
+def save_user_settings():
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(USER_SETTINGS_FILE, 'w', encoding='utf-8') as f:
+            json.dump(USER_SETTINGS, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        logging.error(f"Ошибка сохранения настроек пользователей: {e}")
+
+def get_user_main_group(user_id: int) -> str:
+    """Получить основную группу пользователя"""
+    if user_id in USER_SETTINGS:
+        return USER_SETTINGS[user_id].get("main_group", GROUPS[0])
+    return GROUPS[0]
+
+def set_user_main_group(user_id: int, group: str):
+    """Установить основную группу пользователя"""
+    if user_id not in USER_SETTINGS:
+        USER_SETTINGS[user_id] = {}
+    USER_SETTINGS[user_id]["main_group"] = group
+    save_user_settings()
 
 def load_schedule_cache():
     global SCHEDULE_CACHE, BELL_TIMES
@@ -154,7 +188,7 @@ def _shift_date(d, delta):
     return result
 
 def _is_class_hours(now):
-    """True, если сейчас идёт учебное время (между первым звонком и последним концом дня)."""
+    """True, если сейчас идёт учебное время."""
     wd = now.weekday()
     if wd == 6:
         return False
@@ -168,14 +202,19 @@ def _is_class_hours(now):
     cur = (now.hour, now.minute)
     return min(times) <= cur <= max(times)
 
-def _format_changed_dates(dates):
+def _format_changed_dates(dates, is_new=False):
+    """Форматирует список дат для уведомления"""
     day_names = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
     months = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"]
     parts = []
     for ds in sorted(set(dates)):
         d = datetime.strptime(ds, "%Y-%m-%d")
         parts.append(f"{day_names[d.weekday()]} {d.day} {months[d.month-1]}")
-    return ", ".join(parts)
+    dates_str = ", ".join(parts)
+    if is_new:
+        return f"Появилось новое расписание: {dates_str}"
+    else:
+        return f"Изменилось существующее расписание: {dates_str}"
 
 def fmt_cabinet(cab: str) -> str:
     if not cab: return ""
@@ -357,59 +396,83 @@ async def get_schedule_for_date(target_date, entity, is_teacher=False):
             return []
     return SCHEDULE_CACHE.get(key, [])
 
-async def update_cache(notify=False):
-    """Возвращает список изменённых дат (YYYY-MM-DD)."""
+async def update_cache(notify=False, user_id=None):
+    """Возвращает (new_dates, changed_dates) - новые и изменённые даты"""
     global LAST_GLOBAL_UPDATE, IS_UPDATING, BELL_TIMES
     async with UPDATE_LOCK:
-        if IS_UPDATING: return []
+        if IS_UPDATING: return [], []
         IS_UPDATING = True
-        logging.info("Базовое обновление кэша (главная группа, 4 дня)...")
+        
+        # Определяем группу для проверки
+        main_group = get_user_main_group(user_id) if user_id else GROUPS[0]
+        logging.info(f"Базовое обновление кэша (группа: {main_group}, 4 дня)...")
+        
         old_cache = SCHEDULE_CACHE.copy()
         tasks = []
         keys = []
-        main_group = GROUPS[0]
+        
         for i in range(0, 4):
             date = now_samara() + timedelta(days=i)
             key = (main_group, date.strftime("%Y-%m-%d"))
             keys.append(key)
             tasks.append(asyncio.to_thread(fetch_day_data_sync, date, main_group, False))
+        
         results = await asyncio.gather(*tasks)
+        new_dates = []
         changed_dates = []
         checked_any = False
+        
         for key, result in zip(keys, results):
             if result is None: continue
             checked_any = True
-            if notify and key in old_cache and not compare_lessons(old_cache[key], result):
-                changed_dates.append(key[1])
+            
+            if notify:
+                if key not in old_cache:
+                    # Это новая дата в кэше
+                    new_dates.append(key[1])
+                elif not compare_lessons(old_cache[key], result):
+                    # Дата была, но изменилась
+                    changed_dates.append(key[1])
+            
             SCHEDULE_CACHE[key] = result
             for les in result:
                 BELL_TIMES.add(les['start_time'].strftime("%H:%M"))
                 BELL_TIMES.add(les['end_time'].strftime("%H:%M"))
+        
         save_schedule_cache()
+        
         if checked_any:
             LAST_GLOBAL_UPDATE = time.time()
+        
         IS_UPDATING = False
-        if notify and changed_dates:
-            await send_notifications(changed_dates)
-        return changed_dates
+        
+        if notify and (new_dates or changed_dates):
+            await send_notifications(new_dates, changed_dates)
+        
+        return new_dates, changed_dates
 
 async def update_targeted_cache(entities_to_update):
-    """Возвращает список изменённых дат (YYYY-MM-DD)."""
+    """Возвращает (new_dates, changed_dates)"""
     global LAST_GLOBAL_UPDATE, BELL_TIMES
+    new_dates = []
     changed_dates = []
     checked_any = False
+    
     for entity, is_teacher, date_str in entities_to_update:
         date_obj = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
         new_lessons = await asyncio.to_thread(fetch_day_data_sync, date_obj, entity, is_teacher)
         if new_lessons is None: continue
         checked_any = True
+        
         key = (entity, date_str)
         if key not in SCHEDULE_CACHE:
             SCHEDULE_CACHE[key] = new_lessons
+            new_dates.append(date_str)
             for les in new_lessons:
                 BELL_TIMES.add(les['start_time'].strftime('%H:%M'))
                 BELL_TIMES.add(les['end_time'].strftime('%H:%M'))
             continue
+        
         old_lessons = SCHEDULE_CACHE[key]
         if not compare_lessons(old_lessons, new_lessons):
             changed_dates.append(date_str)
@@ -417,10 +480,13 @@ async def update_targeted_cache(entities_to_update):
             for les in new_lessons:
                 BELL_TIMES.add(les['start_time'].strftime("%H:%M"))
                 BELL_TIMES.add(les['end_time'].strftime("%H:%M"))
+    
     save_schedule_cache()
+    
     if checked_any:
         LAST_GLOBAL_UPDATE = time.time()
-    return changed_dates
+    
+    return new_dates, changed_dates
 
 async def get_actual_start_date(entity, is_teacher=False):
     today = now_samara()
@@ -430,13 +496,20 @@ async def get_actual_start_date(entity, is_teacher=False):
         return today
     return _shift_date(today, 1)
 
-async def send_notifications(changed_dates):
-    """Отправляет уведомление с датами изменений, удаляя предыдущее."""
-    if not changed_dates:
+async def send_notifications(new_dates, changed_dates):
+    """Отправляет уведомления с разделением на новые и изменённые"""
+    if not new_dates and not changed_dates:
         return
-    desc = _format_changed_dates(changed_dates)
-    text = f"Появилось новое расписание: {desc}"
+    
+    messages = []
+    if new_dates:
+        messages.append(_format_changed_dates(new_dates, is_new=True))
+    if changed_dates:
+        messages.append(_format_changed_dates(changed_dates, is_new=False))
+    
+    text = "\n".join(messages)
     logging.info(f"Рассылка уведомлений: {text}")
+    
     for user_id in list(SUBSCRIBERS):
         try:
             if user_id in LAST_NOTIF_MSG:
@@ -445,6 +518,7 @@ async def send_notifications(changed_dates):
                 except Exception:
                     pass
                 LAST_NOTIF_MSG.pop(user_id, None)
+            
             msg = await bot.send_message(user_id, text)
             LAST_NOTIF_MSG[user_id] = msg.message_id
             await asyncio.sleep(0.05)
@@ -488,7 +562,6 @@ async def background_scheduler():
             is_bell = current_time_str in BELL_TIMES
             is_new_hour = now.hour != last_updated_hour
             in_class = _is_class_hours(now)
-            # Во время пар — только звонки. Вне пар — каждый час.
             should_update = is_bell or (is_new_hour and not in_class)
             if should_update:
                 logging.info(f"Триггер (звонок: {is_bell}, час вне пар: {is_new_hour and not in_class}). Обновляю...")
@@ -496,11 +569,11 @@ async def background_scheduler():
                 unique_targets = set()
                 for data in ACTIVE_MESSAGES.values():
                     unique_targets.add((data['entity'], data['is_teacher'], data['date_str']))
-                changed = []
+                new_dates, changed_dates = [], []
                 if unique_targets:
-                    changed = await update_targeted_cache(unique_targets)
-                if changed:
-                    await send_notifications(changed)
+                    new_dates, changed_dates = await update_targeted_cache(unique_targets)
+                if new_dates or changed_dates:
+                    await send_notifications(new_dates, changed_dates)
                 if ACTIVE_MESSAGES:
                     await refresh_active_messages()
                 await asyncio.sleep(60 if is_bell else 30)
@@ -581,12 +654,27 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
     )
     builder.row(
         types.InlineKeyboardButton(text="К текущему", callback_data=f"actual:{entity_encoded}"),
-        types.InlineKeyboardButton(text="Обновить", callback_data=f"refresh:{entity_encoded}")
+        types.InlineKeyboardButton(text="Обновить", callback_data=f"refresh:{entity_encoded}"),
+        types.InlineKeyboardButton(text="Обновить день", callback_data=f"refresh_day:{target_date.strftime('%Y-%m-%d')}:{entity_encoded}")
+    )
+    builder.row(
+        types.InlineKeyboardButton(text="Настройки", callback_data=f"settings:{entity_encoded}")
     )
     is_subscribed = user_id in SUBSCRIBERS if user_id else False
     notif_text = "Уведомления: [Вкл]" if is_subscribed else "Уведомления: [Выкл]"
     builder.row(types.InlineKeyboardButton(text=notif_text, callback_data=f"toggle:{target_date.strftime('%Y-%m-%d')}:{entity_encoded}"))
     return text, builder.as_markup()
+
+async def render_settings(user_id, entity_encoded):
+    """Рендер меню настроек"""
+    current_group = get_user_main_group(user_id)
+    kb = InlineKeyboardBuilder()
+    for g in GROUPS:
+        btn_text = f"[ {g} ]" if g == current_group else g
+        kb.row(types.InlineKeyboardButton(text=btn_text, callback_data=f"set_group:{g}:{entity_encoded}"))
+    kb.row(types.InlineKeyboardButton(text="Назад", callback_data=f"back_settings:{entity_encoded}"))
+    text = f"<b>Настройки уведомлений</b>\n\nОсновная группа: <b>{current_group}</b>\n\nВыберите группу для уведомлений:"
+    return text, kb.as_markup()
 
 # --- КАЛЕНДАРЬ И СПИСКИ ---
 async def render_calendar(year, month, entity_encoded):
@@ -628,13 +716,22 @@ async def render_list_menu(entities, type_prefix, is_teacher):
 async def cmd_start(message: types.Message):
     user_id = message.from_user.id
     SUBSCRIBERS.add(user_id)
-    actual_date = await get_actual_start_date(GROUPS[0], False)
-    text, markup = await render_schedule(actual_date, GROUPS[0], False, user_id=user_id)
+    main_group = get_user_main_group(user_id)
+    actual_date = await get_actual_start_date(main_group, False)
+    text, markup = await render_schedule(actual_date, main_group, False, user_id=user_id)
     msg = await message.answer(text, reply_markup=markup, parse_mode="HTML")
     ACTIVE_MESSAGES[user_id] = {
-        'msg_id': msg.message_id, 'entity': GROUPS[0], 'is_teacher': False, 'date_str': actual_date.strftime("%Y-%m-%d")
+        'msg_id': msg.message_id, 'entity': main_group, 'is_teacher': False, 'date_str': actual_date.strftime("%Y-%m-%d")
     }
     save_state()
+
+@dp.message(Command("settings"))
+async def cmd_settings(message: types.Message):
+    user_id = message.from_user.id
+    main_group = get_user_main_group(user_id)
+    entity_encoded = f"g:{main_group}"
+    text, markup = await render_settings(user_id, entity_encoded)
+    await message.answer(text, reply_markup=markup, parse_mode="HTML")
 
 @dp.message(Command("raspupdate"))
 async def cmd_raspupdate(message: types.Message):
@@ -643,7 +740,7 @@ async def cmd_raspupdate(message: types.Message):
         await message.reply("Обновление уже идет, подожди...")
         return
     await message.reply("Запускаю глобальное обновление...")
-    await update_cache(notify=True)
+    await update_cache(notify=True, user_id=message.from_user.id)
     if ACTIVE_MESSAGES:
         await refresh_active_messages()
 
@@ -700,13 +797,20 @@ async def handle_date_select(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("actual:"))
 async def handle_actual_date(call: CallbackQuery):
-    entity = GROUPS[0]
-    is_teacher = False
-    actual_date = await get_actual_start_date(entity, is_teacher)
-    text, markup = await render_schedule(actual_date, entity, is_teacher, user_id=call.from_user.id)
+    entity_encoded = call.data.split(":", 1)[1]
+    is_teacher = entity_encoded.startswith("t:")
+    entity = entity_encoded.split(":", 1)[1]
+    
+    # Если это группа - используем основную группу пользователя
+    if not is_teacher:
+        entity = get_user_main_group(call.from_user.id)
+    
+    is_teacher_flag = is_teacher
+    actual_date = await get_actual_start_date(entity, is_teacher_flag)
+    text, markup = await render_schedule(actual_date, entity, is_teacher_flag, user_id=call.from_user.id)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     ACTIVE_MESSAGES[call.from_user.id] = {
-        'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher, 'date_str': actual_date.strftime("%Y-%m-%d")
+        'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher_flag, 'date_str': actual_date.strftime("%Y-%m-%d")
     }
     save_state()
     await call.answer()
@@ -748,8 +852,8 @@ async def handle_refresh(call: CallbackQuery):
         await call.message.edit_text(text, reply_markup=kb.as_markup(), parse_mode="HTML")
         await call.answer()
         return
-    await call.answer("Запускаю обновление...")
-    await update_cache(notify=True)
+    await call.answer("Запускаю глобальное обновление...")
+    await update_cache(notify=True, user_id=call.from_user.id)
     LAST_GLOBAL_UPDATE = time.time()
     if ACTIVE_MESSAGES:
         await refresh_active_messages()
@@ -758,20 +862,115 @@ async def handle_refresh(call: CallbackQuery):
 async def handle_confirm_refresh(call: CallbackQuery):
     global LAST_GLOBAL_UPDATE
     await call.answer("Обновляю данные...")
-    await update_cache(notify=True)
+    await update_cache(notify=True, user_id=call.from_user.id)
     LAST_GLOBAL_UPDATE = time.time()
     if ACTIVE_MESSAGES:
         await refresh_active_messages()
 
+@dp.callback_query(F.data.startswith("refresh_day:"))
+async def handle_refresh_day(call: CallbackQuery):
+    global LAST_GLOBAL_UPDATE, IS_UPDATING
+    if IS_UPDATING:
+        await call.answer("Обновление уже идет...", show_alert=True)
+        return
+    
+    parts = call.data.split(":", 2)
+    date_str = parts[1]
+    entity_encoded = parts[2]
+    is_teacher = entity_encoded.startswith("t:")
+    entity = entity_encoded.split(":", 1)[1]
+    
+    if time.time() - LAST_GLOBAL_UPDATE < 300:
+        wait_mins = int((300 - (time.time() - LAST_GLOBAL_UPDATE)) / 60) + 1
+        text = f"<b>Подтверждение</b>\n\nКэш обновлялся недавно (осталось ждать {wait_mins} мин.).\nТочно обновить данные с сайта?"
+        kb = InlineKeyboardBuilder()
+        kb.row(
+            types.InlineKeyboardButton(text="Да, обновить", callback_data=f"confirm_day:{date_str}:{entity_encoded}"),
+            types.InlineKeyboardButton(text="Отмена", callback_data=f"cancel:{date_str}:{entity_encoded}")
+        )
+        await call.message.edit_text(text, reply_markup=kb.as_markup(), parse_mode="HTML")
+        await call.answer()
+        return
+    
+    await call.answer("Обновляю выбранный день...")
+    new_dates, changed_dates = await update_targeted_cache([(entity, is_teacher, date_str)])
+    LAST_GLOBAL_UPDATE = time.time()
+    
+    if new_dates or changed_dates:
+        await send_notifications(new_dates, changed_dates)
+    
+    target_date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
+    text, markup = await render_schedule(target_date, entity, is_teacher, user_id=call.from_user.id)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    
+    ACTIVE_MESSAGES[call.from_user.id] = {
+        'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher, 'date_str': date_str
+    }
+    save_state()
+
+@dp.callback_query(F.data.startswith("confirm_day:"))
+async def handle_confirm_day(call: CallbackQuery):
+    global LAST_GLOBAL_UPDATE
+    
+    parts = call.data.split(":", 2)
+    date_str = parts[1]
+    entity_encoded = parts[2]
+    is_teacher = entity_encoded.startswith("t:")
+    entity = entity_encoded.split(":", 1)[1]
+    
+    await call.answer("Обновляю выбранный день...")
+    new_dates, changed_dates = await update_targeted_cache([(entity, is_teacher, date_str)])
+    LAST_GLOBAL_UPDATE = time.time()
+    
+    if new_dates or changed_dates:
+        await send_notifications(new_dates, changed_dates)
+    
+    target_date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
+    text, markup = await render_schedule(target_date, entity, is_teacher, user_id=call.from_user.id)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    
+    ACTIVE_MESSAGES[call.from_user.id] = {
+        'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher, 'date_str': date_str
+    }
+    save_state()
+
 @dp.callback_query(F.data.startswith("cancel:"))
 async def handle_cancel_refresh(call: CallbackQuery):
-    user_id = call.from_user.id
-    if user_id in ACTIVE_MESSAGES:
-        data = ACTIVE_MESSAGES[user_id]
-        target_date = datetime.strptime(data['date_str'], "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
-        text, markup = await render_schedule(target_date, data['entity'], data['is_teacher'], user_id=user_id)
-        await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    parts = call.data.split(":", 2)
+    date_str = parts[1]
+    entity_encoded = parts[2]
+    is_teacher = entity_encoded.startswith("t:")
+    entity = entity_encoded.split(":", 1)[1]
+    
+    target_date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
+    text, markup = await render_schedule(target_date, entity, is_teacher, user_id=call.from_user.id)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     await call.answer("Отменено")
+
+@dp.callback_query(F.data.startswith("settings:"))
+async def handle_settings(call: CallbackQuery):
+    entity_encoded = call.data.split(":", 1)[1]
+    text, markup = await render_settings(call.from_user.id, entity_encoded)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await call.answer()
+
+@dp.callback_query(F.data.startswith("set_group:"))
+async def handle_set_group(call: CallbackQuery):
+    _, group, entity_encoded = call.data.split(":", 2)
+    set_user_main_group(call.from_user.id, group)
+    await call.answer(f"Основная группа: {group}", show_alert=True)
+    text, markup = await render_settings(call.from_user.id, entity_encoded)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+
+@dp.callback_query(F.data.startswith("back_settings:"))
+async def handle_back_settings(call: CallbackQuery):
+    entity_encoded = call.data.split(":", 1)[1]
+    is_teacher = entity_encoded.startswith("t:")
+    entity = entity_encoded.split(":", 1)[1]
+    today = now_samara()
+    text, markup = await render_schedule(today, entity, is_teacher, user_id=call.from_user.id)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await call.answer()
 
 @dp.callback_query(F.data.startswith("toggle:"))
 async def handle_toggle_notif(call: CallbackQuery):
@@ -794,6 +993,7 @@ async def main():
     logging.info("Бот запущен. Загружаю кэш...")
     load_state()
     load_schedule_cache()
+    load_user_settings()
     await update_cache(notify=False)
     asyncio.create_task(background_scheduler())
     app = web.Application()
