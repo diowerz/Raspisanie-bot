@@ -247,7 +247,6 @@ def rofl_replace(text: str) -> str:
     if not text:
         return text
     result = text
-    # Сначала длинные фразы
     for old in sorted(ROFL_REPLACEMENTS.keys(), key=len, reverse=True):
         result = result.replace(old, ROFL_REPLACEMENTS[old])
     return result
@@ -748,6 +747,9 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
     builder = InlineKeyboardBuilder()
     main_group = get_user_main_group(user_id) if user_id else GROUPS[0]
 
+    # ИСПРАВЛЕНО: entity_encoded объявляется ДО использования в кнопках
+    entity_encoded = f"t:{entity}" if is_teacher else f"g:{entity}"
+
     def B(txt):
         return rofl_replace(txt) if rofl else txt
 
@@ -768,7 +770,6 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
         types.InlineKeyboardButton(text=B("Настройки"), callback_data=f"settings:{entity_encoded}")
     )
 
-    entity_encoded = f"t:{entity}" if is_teacher else f"g:{entity}"
     prev_date = _shift_date(target_date, -1).strftime("%Y-%m-%d")
     next_date = _shift_date(target_date, 1).strftime("%Y-%m-%d")
 
@@ -1105,6 +1106,10 @@ async def handle_back_settings(call: CallbackQuery):
     today = now_samara()
     text, markup = await render_schedule(today, entity, is_teacher, user_id=call.from_user.id)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    ACTIVE_MESSAGES[call.from_user.id] = {
+        'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher, 'date_str': today.strftime("%Y-%m-%d")
+    }
+    save_state()
     await call.answer()
 
 @dp.callback_query(F.data.startswith("toggle:"))
