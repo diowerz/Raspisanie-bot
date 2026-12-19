@@ -858,25 +858,56 @@ def _fetch_ics_dates_map(group: str, period: str):
     result = {}
     for ev in expanded:
         summary = str(ev.get('SUMMARY', '')).strip()
-        if not summary: continue
+        if not summary:
+            continue
         base = summary.split(" · ")[0].strip()
         low = base.lower()
         if "разговоры о важном" in low or "час общения" in low:
             continue
         dtstart = ev.get('DTSTART')
-        if not dtstart: continue
-        dt = dtstart.dt
-        if isinstance(dt, datetime):
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=SAMARA_TZ)
+        dtend = ev.get('DTEND')
+        if not dtstart:
+            continue
+        start = dtstart.dt
+        if isinstance(start, datetime):
+            if start.tzinfo is None:
+                start = start.replace(tzinfo=SAMARA_TZ)
         else:
-            dt = datetime.combine(dt, datetime.min.time(), tzinfo=SAMARA_TZ)
-        d = dt.date()
+            start = datetime.combine(start, datetime.min.time(), tzinfo=SAMARA_TZ)
+        if dtend is not None:
+            end = dtend.dt
+            if isinstance(end, datetime):
+                if end.tzinfo is None:
+                    end = end.replace(tzinfo=SAMARA_TZ)
+            else:
+                end = datetime.combine(end, datetime.min.time(), tzinfo=SAMARA_TZ)
+        else:
+            end = start + timedelta(hours=1, minutes=30)
+        d = start.date()
         key = _normalize_subject(base)
         if key not in result:
-            result[key] = {'subject': base, 'counts': {}}
+            result[key] = {'subject': base, 'counts': {}, 'events': []}
         result[key]['counts'][d] = result[key]['counts'].get(d, 0) + 1
+        result[key]['events'].append((start, end))
     return result
+
+def _compute_from_ics(events):
+    """Считает ahead и last_passed по ICS-событиям с учётом времени."""
+    now_dt = now_samara()
+    ahead = 0
+    last_passed_dt = None
+    for (start_dt, end_dt) in events:
+        if end_dt <= now_dt:
+            if last_passed_dt is None or end_dt > last_passed_dt:
+                last_passed_dt = end_dt
+        else:
+            ahead += 1
+    ahead_result = ahead if ahead > 0 else None
+    if last_passed_dt is not None:
+        last_result = last_passed_dt.date().strftime('%d.%m')
+    else:
+        last_result = '—'
+    return ahead_result, last_result
 
 def fetch_subject_stats_sync(group: str, period: str = "s1"):
     html_stats, totals = _fetch_plan_stats_html(group, period)
@@ -911,6 +942,13 @@ def fetch_subject_stats_sync(group: str, period: str = "s1"):
                         dates_pairs[d] = ""
                 dates_set |= set(i['counts'].keys())
 
+                if i.get('events'):
+                    calc_ahead, calc_last = _compute_from_ics(i['events'])
+                    if ahead_pairs is None:
+                        ahead_pairs = calc_ahead
+                    if last_passed == '—':
+                        last_passed = calc_last
+
             if passed_pairs is None and i:
                 past_dates = [d for d in dates_set if d < today]
                 passed_pairs = sum(i['counts'].get(d, 1) for d in past_dates)
@@ -943,18 +981,34 @@ def fetch_subject_stats_sync(group: str, period: str = "s1"):
         dates_sorted = sorted(dates_set)
 
         if not h:
-            past_dates = [d for d in dates_sorted if d < today]
-            passed_pairs = sum(ics_counts.get(d, 1) for d in past_dates)
-            passed_hours = passed_pairs * 2
-            total_pairs = sum(ics_counts.get(d, 1) for d in dates_sorted)
-            if period != "year":
-                plan_hours = total_pairs * 2
-                left_hours = max(0, plan_hours - passed_hours)
-                left_pairs = left_hours // 2
-            if past_dates:
-                last_passed = max(past_dates).strftime('%d.%m')
+            events = i.get('events') or []
+            if events:
+                now_dt = now_samara()
+                passed_pairs = sum(1 for (s, e) in events if e <= now_dt)
+                passed_hours = passed_pairs * 2
+                total_pairs = len(events)
+                if period != "year":
+                    plan_hours = total_pairs * 2
+                    left_hours = max(0, plan_hours - passed_hours)
+                    left_pairs = left_hours // 2
+                calc_ahead, calc_last = _compute_from_ics(events)
+                ahead_pairs = calc_ahead
+                last_passed = calc_last
             else:
-                last_passed = '—'
+                past_dates = [d for d in dates_sorted if d < today]
+                passed_pairs = sum(ics_counts.get(d, 1) for d in past_dates)
+                passed_hours = passed_pairs * 2
+                total_pairs = sum(ics_counts.get(d, 1) for d in dates_sorted)
+                if period != "year":
+                    plan_hours = total_pairs * 2
+                    left_hours = max(0, plan_hours - passed_hours)
+                    left_pairs = left_hours // 2
+                future_dates = [d for d in dates_sorted if d > today]
+                ahead_pairs = sum(ics_counts.get(d, 1) for d in future_dates) or None
+                if past_dates:
+                    last_passed = max(past_dates).strftime('%d.%m')
+                else:
+                    last_passed = '—'
 
         plan_pairs = plan_hours // 2 if plan_hours else None
 
@@ -1732,7 +1786,7 @@ async def handle_rem_show(call: CallbackQuery):
                 tot_line = f"<code>{itogo}: {tp} пар · {th} ч из {ph} ч</code>"
             else:
                 tot_line = f"<code>{itogo}: {tp} пар · {th} ч</code>"
-            if ah:
+            if ah is not None:
                 aw_lbl = rofl_replace("впереди") if rofl else "впереди"
                 tot_line += f" · {aw_lbl}: <b>{ah}</b>"
             lines.append(tot_line)
