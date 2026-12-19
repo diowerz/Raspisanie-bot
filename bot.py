@@ -202,7 +202,6 @@ ROFL_REPLACEMENTS = {
     "Главное меню": "Главнае миню",
     "Прочее": "Прачие",
     "Выберите действие": "Выберити действее",
-    "Весь учебный год": "Весь учыбный год",
     "учебный год": "учыбный год",
     "1 семестр": "1 симестр",
     "2 семестр": "2 симестр",
@@ -509,7 +508,6 @@ def _parse_month_days_from_text(text, acad_start_year):
 def _parse_hours_block(txt):
     low = txt.lower()
     passed_pairs = passed_hours = plan_hours = None
-    # Разрешаем перенос строки/любой разделитель между 'пар' и 'ч'
     m_prog = re.search(r'(\d+)\s*пар[\s·•\-–—\n]*(\d+)\s*ч(?:\s*из\s*(\d+))?', txt, re.I)
     if m_prog:
         passed_pairs = int(m_prog.group(1))
@@ -566,7 +564,6 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
         if len(tds) < 2:
             continue
 
-        # Находим индекс ячейки с Часы предмета
         hours_idx = None
         for idx, td in enumerate(tds):
             if "Часы предмета" in td.get_text(" ", strip=True):
@@ -577,7 +574,6 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
 
         hours_txt = tds[hours_idx].get_text("\n", strip=True)
 
-        # Предмет и подгруппа — берём ячейки слева от hours_idx
         subgroup = ""
         subject_raw = ""
         for idx in range(hours_idx - 1, -1, -1):
@@ -588,7 +584,6 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
                 sub_val = re.sub(r'\s+', ' ', m_sub.group(1).strip())
                 if sub_val and f"п/гр {sub_val}" not in subgroup:
                     subgroup = (subgroup + ", " if subgroup else "") + f"п/гр {sub_val}"
-                # Убираем подгруппу из названия
                 cleaned = re.sub(r'\(?\s*п/гр[^)]*\)?', '', cell_txt).strip()
                 if cleaned and not re.fullmatch(r'[А-ЯA-Zа-яa-z]{1,4}-\d{2}-\d', cleaned):
                     subject_raw = cleaned
@@ -607,7 +602,6 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
 
         passed_pairs, passed_hours, plan_hours, left_hours, left_pairs, plan_status = _parse_hours_block(hours_txt)
 
-        # Ячейки справа от hours_idx: впереди, последняя
         ahead_txt = ""
         last_txt = ""
         right_cells = [td.get_text(" ", strip=True) for td in tds[hours_idx + 1:]]
@@ -757,7 +751,6 @@ def _fetch_plan_stats_html(group: str, period: str):
             f"{BASE_URL}/rasp/?sel={quote(group)}&v=subjects&p=s1",
         ]
     elif period == "s2":
-        # Строго p=s2, без фолбэка на дефолтный 1 семестр
         urls = [
             f"{BASE_URL}/rasp/?m=group&sel={quote(group)}&v=subjects&p=s2",
             f"{BASE_URL}/rasp/?sel={quote(group)}&v=subjects&p=s2",
@@ -790,7 +783,6 @@ def _fetch_plan_stats_html(group: str, period: str):
 
     if not html:
         if period == "year":
-            # Если годовой URL не сработал — аккуратно собираем из s1 + s2 (строго)
             s1_stats, s1_totals = _fetch_plan_stats_html(group, "s1")
             s2_stats, s2_totals = _fetch_plan_stats_html(group, "s2")
             merged = {}
@@ -904,7 +896,6 @@ def fetch_subject_stats_sync(group: str, period: str = "s1"):
                         dates_pairs[d] = ""
                 dates_set |= set(i['counts'].keys())
 
-            # Если сайт отдал пустые числа (например, годовой вид), добираем даты из ICS, но НЕ пересчитываем ahead/last
             if passed_pairs is None and i:
                 past_dates = [d for d in dates_set if d < today]
                 passed_pairs = sum(i['counts'].get(d, 1) for d in past_dates)
@@ -922,7 +913,6 @@ def fetch_subject_stats_sync(group: str, period: str = "s1"):
                 else:
                     plan_status = 'left'
         else:
-            # Предмет только в ICS
             subject = i['subject']
             subgroup = ''
             dates_pairs = {}
@@ -1675,7 +1665,7 @@ async def handle_toggle_notif(call: CallbackQuery):
     await call.answer("Уведомления теперь в настройках")
 
 # --- ОСТАВШИЕСЯ ПАРЫ ---
-PERIOD_NAMES = {"s1": "1 семестр", "s2": "2 семестр", "year": "Весь учебный год"}
+PERIOD_NAMES = {"s1": "1 семестр", "s2": "2 семестр"}
 
 @dp.callback_query(F.data.startswith("rem_menu:"))
 async def handle_rem_menu(call: CallbackQuery):
@@ -1806,7 +1796,7 @@ async def handle_rem_show(call: CallbackQuery):
             kb.row(*btns[i:i+2])
 
     period_btns = []
-    for p_code, p_name in (("s1", "1 семестр"), ("s2", "2 семестр"), ("year", "Весь учебный год")):
+    for p_code, p_name in (("s1", "1 семестр"), ("s2", "2 семестр")):
         if p_code == period:
             label = f"[ {rofl_replace(p_name) if rofl else p_name} ]"
         else:
