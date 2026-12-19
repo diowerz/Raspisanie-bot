@@ -17,6 +17,8 @@ from aiogram.filters import Command
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.types import CallbackQuery
 from aiogram.exceptions import TelegramBadRequest
+from icalendar import Calendar
+import recurring_ical_events
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -81,7 +83,6 @@ def load_state():
                 data = json.load(f)
                 ACTIVE_MESSAGES = {int(k): v for k, v in data.get('messages', {}).items()}
                 SUBSCRIBERS = set(data.get('subscribers', []))
-            logging.info(f"Загружено состояние: {len(ACTIVE_MESSAGES)} сообщений.")
     except Exception as e:
         logging.error(f"Ошибка загрузки состояния: {e}")
 
@@ -192,6 +193,8 @@ def save_schedule_cache():
 
 # --- РОФЛРЕЖИМ ---
 ROFL_REPLACEMENTS = {
+    "Прочее": "Прачие",
+    "Выберите действие": "Выберити действее",
     "Оставшиеся пары": "Аставшиися пяры",
     "оставшиеся пары": "аставшиися пяры",
     "Появилось новое расписание": "Паявилось новае расписане",
@@ -215,9 +218,8 @@ ROFL_REPLACEMENTS = {
     "След. день": "Слид. динь",
     "Выберите группу": "Выберити групу",
     "Выберите преподавателя": "Выберити припода",
-    "Выберите дату": "Выберити дату",
+    "Выберите дату": "Выберити дяту",
     "Назад": "Нозад",
-    "событие": "сабытие",
     "пара": "пяра",
     "пары": "пяры",
     "пар": "пяр",
@@ -423,51 +425,76 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
     final.sort(key=lambda x:(x['pair_num'],x['start_time']))
     return final
 
-# --- ПАРСЕР ОСТАВШИХСЯ ПАР ---
+# --- ПАРСЕР ОСТАВШИХСЯ ПАР (ЧЕРЕЗ ICS + RRULE) ---
 def fetch_remaining_pairs_sync(group: str, sem: str = "s1"):
-    url = f"{BASE_URL}/rasp/?m=group&sel={quote(group)}&v=subjects&p={sem}"
+    url = f"{BASE_URL}/rasp/cal/group/{quote(group)}.ics"
     try:
-        r = requests.get(url, headers=HEADERS, timeout=15, proxies=PROXIES, verify=False)
+        r = requests.get(url, headers=HEADERS, timeout=20, proxies=PROXIES, verify=False)
         r.encoding = "utf-8"
         if r.status_code != 200:
+            logging.error(f"ICS fetch error: status {r.status_code}")
             return []
     except Exception as e:
-        logging.error(f"Remaining pairs error: {e}")
+        logging.error(f"ICS fetch error: {e}")
         return []
-    soup = BeautifulSoup(r.text, "html.parser")
+
+    try:
+        cal = Calendar.from_ical(r.content)
+    except Exception as e:
+        logging.error(f"ICS parse error: {e}")
+        return []
+
+    now = now_samara()
+    acad_start_year = now.year if now.month >= 8 else now.year - 1
+    if sem == "s1":
+        sem_start = datetime(acad_start_year, 9, 1, tzinfo=SAMARA_TZ)
+        sem_end = datetime(acad_start_year + 1, 1, 31, 23, 59, tzinfo=SAMARA_TZ)
+    else:
+        sem_start = datetime(acad_start_year + 1, 2, 1, tzinfo=SAMARA_TZ)
+        sem_end = datetime(acad_start_year + 1, 7, 31, 23, 59, tzinfo=SAMARA_TZ)
+
+    try:
+        expanded = recurring_ical_events.of(cal).between(sem_start, sem_end)
+    except Exception as e:
+        logging.error(f"RRULE expand error: {e}")
+        return []
+
+    subjects = {}
+    for ev in expanded:
+        summary = str(ev.get('SUMMARY', '')).strip()
+        if not summary:
+            continue
+        dtstart = ev.get('DTSTART')
+        if not dtstart: continue
+        start = dtstart.dt
+        if isinstance(start, datetime):
+            if start.tzinfo is None:
+                start = start.replace(tzinfo=SAMARA_TZ)
+        else:
+            start = datetime.combine(start, datetime.min.time(), tzinfo=SAMARA_TZ)
+
+        if summary not in subjects:
+            subjects[summary] = {'subject': summary, 'dates': []}
+        subjects[summary]['dates'].append(start.date())
+
+    today = now.date()
     result = []
-    seen = set()
-    for card in soup.find_all(["div", "li", "article", "section", "tr"]):
-        txt = card.get_text("\n", strip=True)
-        if "Часы предмета" not in txt or "осталось" not in txt.lower():
+    for subj, data in subjects.items():
+        all_dates = sorted(set(data['dates']))
+        future_dates = [d for d in all_dates if d >= today]
+        if not future_dates:
             continue
-        if txt.count("Часы предмета") > 1:
-            continue
-        lines = [l.strip() for l in txt.split("\n") if l.strip()]
-        idx = next((i for i, l in enumerate(lines) if "Часы предмета" in l), -1)
-        subject = "Предмет"
-        if idx > 0:
-            cand = lines[idx-1]
-            if re.fullmatch(r'[А-ЯA-Zа-яa-z]{1,3}-\d{2}-\d', cand) or cand in GROUPS:
-                if idx >= 2: subject = lines[idx-2]
-            else:
-                subject = cand
-        m_total = re.search(r'(\d+)\s*пар\s*·\s*(\d+)\s*ч\s*из\s*(\d+)', txt)
-        m_left = re.search(r'осталось\s*(\d+)\s*ч(?:\s*·\s*(\d+)\s*пар)?', txt, re.I)
-        total_pairs = int(m_total.group(1)) if m_total else None
-        total_hours = int(m_total.group(3)) if m_total else None
-        left_hours = int(m_left.group(1)) if m_left else None
-        left_pairs = int(m_left.group(2)) if (m_left and m_left.group(2)) else None
-        key = (subject, total_pairs, left_pairs)
-        if key in seen: continue
-        seen.add(key)
+        total_pairs = len(all_dates)
+        left_pairs = len(future_dates)
         result.append({
-            "subject": subject,
-            "total_pairs": total_pairs,
-            "total_hours": total_hours,
-            "left_hours": left_hours,
-            "left_pairs": left_pairs
+            'subject': subj,
+            'total_pairs': total_pairs,
+            'total_hours': total_pairs * 2,
+            'left_pairs': left_pairs,
+            'left_hours': left_pairs * 2,
+            'dates': future_dates,
         })
+    result.sort(key=lambda x: x['subject'])
     return result
 
 def compare_lessons(old_lessons, new_lessons):
@@ -507,7 +534,7 @@ async def get_schedule_for_date(target_date, entity, is_teacher=False):
 async def update_cache(notify=False, user_id=None):
     global LAST_GLOBAL_UPDATE, IS_UPDATING, BELL_TIMES
     async with UPDATE_LOCK:
-        if IS_UPDATING: return [], []
+        if IS_UPDATING: return {}, {}
         IS_UPDATING = True
 
         if user_id:
@@ -515,10 +542,7 @@ async def update_cache(notify=False, user_id=None):
         else:
             target_groups = list(set([GROUPS[0]] + [get_user_main_group(uid) for uid in SUBSCRIBERS]))
 
-        logging.info(f"Базовое обновление кэша (группы: {target_groups})...")
         old_cache = SCHEDULE_CACHE.copy()
-        all_new = []
-        all_changed = []
         checked_any = False
 
         sem = asyncio.Semaphore(8)
@@ -571,7 +595,7 @@ async def update_cache(notify=False, user_id=None):
                 cd = group_changed.get(g, [])
                 if nd or cd:
                     await send_notifications(nd, cd, target_group=g)
-        return all_new, all_changed
+        return group_new, group_changed
 
 async def update_targeted_cache(entities_to_update, user_id=None):
     global LAST_GLOBAL_UPDATE, BELL_TIMES
@@ -584,8 +608,8 @@ async def update_targeted_cache(entities_to_update, user_id=None):
         key = (entity, date_str)
         SCHEDULE_CACHE[key] = new_lessons
         for les in new_lessons:
-            BELL_TIMES.add(les['start_time'].strftime('%H:%M'))
-            BELL_TIMES.add(les['end_time'].strftime('%H:%M'))
+            BELL_TIMES.add(les['start_time'].strftime("%H:%M"))
+            BELL_TIMES.add(les['end_time'].strftime("%H:%M"))
     save_schedule_cache()
     if checked_any: LAST_GLOBAL_UPDATE = time.time()
     return [], []
@@ -651,7 +675,6 @@ async def refresh_active_messages():
             logging.error(f"Ошибка обновления сообщения {user_id}: {e}")
 
 async def background_scheduler():
-    logging.info("Планировщик запущен.")
     await asyncio.sleep(10)
     last_updated_hour = -1
     while True:
@@ -663,7 +686,6 @@ async def background_scheduler():
             in_class = _is_class_hours(now)
             should_update = is_bell or (is_new_hour and not in_class)
             if should_update:
-                logging.info(f"Триггер (звонок: {is_bell}, час вне пар: {is_new_hour and not in_class}).")
                 last_updated_hour = now.hour
                 unique_targets = set()
                 for data in ACTIVE_MESSAGES.values():
@@ -681,7 +703,6 @@ async def background_scheduler():
 
 async def handle_webhook(request):
     try:
-        logging.info("Получен вебхук от MacroDroid!")
         await update_cache(notify=True)
         if ACTIVE_MESSAGES: await refresh_active_messages()
         return web.Response(text="OK")
@@ -729,10 +750,8 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
 
             info_str = "\n".join([f"<i>{x}</i>" for x in info_lines if x])
 
-            if les.get('pair_num') == 0:
-                pair_label = "событие"
-            else:
-                pair_label = f"{les['display_num']} пара"
+            # ИСПРАВЛЕНО: для 0 пары просто пишем "0 пара"
+            pair_label = f"{les['display_num']} пара"
             if rofl:
                 pair_label = rofl_replace(pair_label)
 
@@ -746,27 +765,15 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
 
     builder = InlineKeyboardBuilder()
     main_group = get_user_main_group(user_id) if user_id else GROUPS[0]
-
-    # ИСПРАВЛЕНО: entity_encoded объявляется ДО использования в кнопках
     entity_encoded = f"t:{entity}" if is_teacher else f"g:{entity}"
 
     def B(txt):
         return rofl_replace(txt) if rofl else txt
 
-    # 1. Основная группа
     mg_text = f"[ {main_group} ]" if (main_group == entity and not is_teacher) else main_group
     builder.row(types.InlineKeyboardButton(text=mg_text, callback_data=f"grp:{main_group}"))
-
-    # 2. Все группы / Все преподаватели
     builder.row(
-        types.InlineKeyboardButton(text=B("Все группы"), callback_data="list_grp"),
-        types.InlineKeyboardButton(text=B("Все преподаватели"), callback_data="list_teach")
-    )
-
-    # 3. Оставшиеся пары / Настройки
-    rem_entity = entity if not is_teacher else main_group
-    builder.row(
-        types.InlineKeyboardButton(text=B("Оставшиеся пары"), callback_data=f"rem_menu:{rem_entity}"),
+        types.InlineKeyboardButton(text=B("Прочее"), callback_data=f"more:{entity_encoded}"),
         types.InlineKeyboardButton(text=B("Настройки"), callback_data=f"settings:{entity_encoded}")
     )
 
@@ -787,30 +794,35 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None):
 
     return text, builder.as_markup()
 
+async def render_more_menu(user_id, entity_encoded):
+    rofl = get_user_rofl_mode(user_id)
+    def B(txt):
+        return rofl_replace(txt) if rofl else txt
+    kb = InlineKeyboardBuilder()
+    kb.row(types.InlineKeyboardButton(text=B("Все группы"), callback_data="list_grp"))
+    kb.row(types.InlineKeyboardButton(text=B("Все преподаватели"), callback_data="list_teach"))
+    kb.row(types.InlineKeyboardButton(text=B("Оставшиеся пары"), callback_data=f"rem_menu:{entity_encoded}"))
+    kb.row(types.InlineKeyboardButton(text=B("Назад"), callback_data=f"actual:{entity_encoded}"))
+    text = f"<b>{B('Прочее')}</b>\n\n{B('Выберите действие:')}"
+    return text, kb.as_markup()
+
 async def render_settings(user_id, entity_encoded):
     current_group = get_user_main_group(user_id)
     notif_enabled = get_user_notif_enabled(user_id)
     rofl_enabled = get_user_rofl_mode(user_id)
-
     kb = InlineKeyboardBuilder()
-
     def B(txt):
         return rofl_replace(txt) if rofl_enabled else txt
-
     kb.row(types.InlineKeyboardButton(text=B("— Основная группа —"), callback_data="ignore"))
     for g in GROUPS:
         btn_text = f"[ {g} ]" if g == current_group else g
         kb.row(types.InlineKeyboardButton(text=btn_text, callback_data=f"set_group:{g}:{entity_encoded}"))
-
     kb.row(types.InlineKeyboardButton(text=B("— Уведомления —"), callback_data="ignore"))
     notif_text = B("Уведомления: [Вкл]") if notif_enabled else B("Уведомления: [Выкл]")
     kb.row(types.InlineKeyboardButton(text=notif_text, callback_data=f"toggle_notif:{entity_encoded}"))
-
     rofl_text = B("Рофлрежим: [Вкл]") if rofl_enabled else B("Рофлрежим: [Выкл]")
     kb.row(types.InlineKeyboardButton(text=rofl_text, callback_data=f"toggle_rofl:{entity_encoded}"))
-
     kb.row(types.InlineKeyboardButton(text=B("Назад"), callback_data=f"back_settings:{entity_encoded}"))
-
     text = (
         f"<b>{B('Настройки')}</b>\n\n"
         f"{B('Основная группа')}: <b>{current_group}</b>\n"
@@ -863,17 +875,14 @@ async def cmd_start(message: types.Message):
     actual_date = await get_actual_start_date(main_group, False)
     text, markup = await render_schedule(actual_date, main_group, False, user_id=user_id)
     msg = await message.answer(text, reply_markup=markup, parse_mode="HTML")
-    ACTIVE_MESSAGES[user_id] = {
-        'msg_id': msg.message_id, 'entity': main_group, 'is_teacher': False, 'date_str': actual_date.strftime("%Y-%m-%d")
-    }
+    ACTIVE_MESSAGES[user_id] = {'msg_id': msg.message_id, 'entity': main_group, 'is_teacher': False, 'date_str': actual_date.strftime("%Y-%m-%d")}
     save_state()
 
 @dp.message(Command("settings"))
 async def cmd_settings(message: types.Message):
     user_id = message.from_user.id
     main_group = get_user_main_group(user_id)
-    entity_encoded = f"g:{main_group}"
-    text, markup = await render_settings(user_id, entity_encoded)
+    text, markup = await render_settings(user_id, f"g:{main_group}")
     await message.answer(text, reply_markup=markup, parse_mode="HTML")
 
 @dp.message(Command("raspupdate"))
@@ -897,15 +906,20 @@ async def handle_signal(message: types.Message):
 async def ignore_cb(call: CallbackQuery):
     await call.answer()
 
+@dp.callback_query(F.data.startswith("more:"))
+async def handle_more_menu(call: CallbackQuery):
+    entity_encoded = call.data.split(":", 1)[1]
+    text, markup = await render_more_menu(call.from_user.id, entity_encoded)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await call.answer()
+
 @dp.callback_query(F.data.startswith("grp:"))
 async def handle_group_select(call: CallbackQuery):
     group = call.data.split(":")[1]
     today = now_samara()
     text, markup = await render_schedule(today, group, False, user_id=call.from_user.id)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
-    ACTIVE_MESSAGES[call.from_user.id] = {
-        'msg_id': call.message.message_id, 'entity': group, 'is_teacher': False, 'date_str': today.strftime("%Y-%m-%d")
-    }
+    ACTIVE_MESSAGES[call.from_user.id] = {'msg_id': call.message.message_id, 'entity': group, 'is_teacher': False, 'date_str': today.strftime("%Y-%m-%d")}
     save_state()
     await call.answer()
 
@@ -915,9 +929,7 @@ async def handle_teach_select(call: CallbackQuery):
     today = now_samara()
     text, markup = await render_schedule(today, teach, True, user_id=call.from_user.id)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
-    ACTIVE_MESSAGES[call.from_user.id] = {
-        'msg_id': call.message.message_id, 'entity': teach, 'is_teacher': True, 'date_str': today.strftime("%Y-%m-%d")
-    }
+    ACTIVE_MESSAGES[call.from_user.id] = {'msg_id': call.message.message_id, 'entity': teach, 'is_teacher': True, 'date_str': today.strftime("%Y-%m-%d")}
     save_state()
     await call.answer()
 
@@ -929,9 +941,7 @@ async def handle_date_select(call: CallbackQuery):
     entity = entity_encoded.split(":", 1)[1]
     text, markup = await render_schedule(target_date, entity, is_teacher, user_id=call.from_user.id)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
-    ACTIVE_MESSAGES[call.from_user.id] = {
-        'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher, 'date_str': date_str
-    }
+    ACTIVE_MESSAGES[call.from_user.id] = {'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher, 'date_str': date_str}
     save_state()
     await call.answer()
 
@@ -942,9 +952,7 @@ async def handle_actual_date(call: CallbackQuery):
     actual_date = await get_actual_start_date(main_group, False)
     text, markup = await render_schedule(actual_date, main_group, False, user_id=user_id)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
-    ACTIVE_MESSAGES[user_id] = {
-        'msg_id': call.message.message_id, 'entity': main_group, 'is_teacher': False, 'date_str': actual_date.strftime("%Y-%m-%d")
-    }
+    ACTIVE_MESSAGES[user_id] = {'msg_id': call.message.message_id, 'entity': main_group, 'is_teacher': False, 'date_str': actual_date.strftime("%Y-%m-%d")}
     save_state()
     await call.answer()
 
@@ -978,10 +986,8 @@ async def handle_refresh(call: CallbackQuery):
         wait_mins = int((300 - (time.time() - LAST_GLOBAL_UPDATE)) / 60) + 1
         text = f"<b>Подтверждение</b>\n\nКэш обновлялся недавно (осталось ждать {wait_mins} мин.).\nТочно обновить данные с сайта?"
         kb = InlineKeyboardBuilder()
-        kb.row(
-            types.InlineKeyboardButton(text="Да, обновить", callback_data=f"confirm:{entity_encoded}"),
-            types.InlineKeyboardButton(text="Отмена", callback_data=f"cancel:{entity_encoded}")
-        )
+        kb.row(types.InlineKeyboardButton(text="Да, обновить", callback_data=f"confirm:{entity_encoded}"),
+               types.InlineKeyboardButton(text="Отмена", callback_data=f"cancel:{entity_encoded}"))
         await call.message.edit_text(text, reply_markup=kb.as_markup(), parse_mode="HTML")
         await call.answer()
         return
@@ -1013,10 +1019,8 @@ async def handle_refresh_day(call: CallbackQuery):
         wait_mins = int((300 - (time.time() - LAST_GLOBAL_UPDATE)) / 60) + 1
         text = f"<b>Подтверждение</b>\n\nКэш обновлялся недавно (осталось ждать {wait_mins} мин.).\nТочно обновить данные с сайта?"
         kb = InlineKeyboardBuilder()
-        kb.row(
-            types.InlineKeyboardButton(text="Да, обновить", callback_data=f"confirm_day:{date_str}:{entity_encoded}"),
-            types.InlineKeyboardButton(text="Отмена", callback_data=f"cancel:{date_str}:{entity_encoded}")
-        )
+        kb.row(types.InlineKeyboardButton(text="Да, обновить", callback_data=f"confirm_day:{date_str}:{entity_encoded}"),
+               types.InlineKeyboardButton(text="Отмена", callback_data=f"cancel:{date_str}:{entity_encoded}"))
         await call.message.edit_text(text, reply_markup=kb.as_markup(), parse_mode="HTML")
         await call.answer()
         return
@@ -1026,9 +1030,7 @@ async def handle_refresh_day(call: CallbackQuery):
     target_date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
     text, markup = await render_schedule(target_date, entity, is_teacher, user_id=call.from_user.id)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
-    ACTIVE_MESSAGES[call.from_user.id] = {
-        'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher, 'date_str': date_str
-    }
+    ACTIVE_MESSAGES[call.from_user.id] = {'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher, 'date_str': date_str}
     save_state()
 
 @dp.callback_query(F.data.startswith("confirm_day:"))
@@ -1045,9 +1047,7 @@ async def handle_confirm_day(call: CallbackQuery):
     target_date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
     text, markup = await render_schedule(target_date, entity, is_teacher, user_id=call.from_user.id)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
-    ACTIVE_MESSAGES[call.from_user.id] = {
-        'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher, 'date_str': date_str
-    }
+    ACTIVE_MESSAGES[call.from_user.id] = {'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher, 'date_str': date_str}
     save_state()
 
 @dp.callback_query(F.data.startswith("cancel:"))
@@ -1106,9 +1106,7 @@ async def handle_back_settings(call: CallbackQuery):
     today = now_samara()
     text, markup = await render_schedule(today, entity, is_teacher, user_id=call.from_user.id)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
-    ACTIVE_MESSAGES[call.from_user.id] = {
-        'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher, 'date_str': today.strftime("%Y-%m-%d")
-    }
+    ACTIVE_MESSAGES[call.from_user.id] = {'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher, 'date_str': today.strftime("%Y-%m-%d")}
     save_state()
     await call.answer()
 
@@ -1125,12 +1123,14 @@ async def handle_rem_menu(call: CallbackQuery):
     default_group = call.data.split(":", 1)[1]
     if default_group.startswith("t:"):
         default_group = get_user_main_group(call.from_user.id)
+    rofl = get_user_rofl_mode(call.from_user.id)
     kb = InlineKeyboardBuilder()
-    kb.row(types.InlineKeyboardButton(text="Выберите группу:", callback_data="ignore"))
+    kb.row(types.InlineKeyboardButton(text=("Выберити групу:" if rofl else "Выберите группу:"), callback_data="ignore"))
     for g in GROUPS:
         kb.row(types.InlineKeyboardButton(text=g, callback_data=f"rem_show:{g}:s1"))
-    kb.row(types.InlineKeyboardButton(text="Назад", callback_data=f"actual:g:{default_group}"))
-    await call.message.edit_text("<b>Оставшиеся пары</b>\n\nВыберите группу:", reply_markup=kb.as_markup(), parse_mode="HTML")
+    kb.row(types.InlineKeyboardButton(text=("Нозад" if rofl else "Назад"), callback_data=f"more:g:{default_group}"))
+    title = "Аставшиися пяры" if rofl else "Оставшиеся пары"
+    await call.message.edit_text(f"<b>{title}</b>\n\n", reply_markup=kb.as_markup(), parse_mode="HTML")
     await call.answer()
 
 @dp.callback_query(F.data.startswith("rem_show:"))
@@ -1143,10 +1143,12 @@ async def handle_rem_show(call: CallbackQuery):
     if rofl:
         sem_name = rofl_replace(sem_name)
     lines = [f"<b>{'Аставшиися пяры' if rofl else 'Оставшиеся пары'} ({group}, {sem_name})</b>\n"]
+    kb = InlineKeyboardBuilder()
+
     if not data:
         lines.append("Нет данных или не удалось распарсить.")
     else:
-        for item in data:
+        for idx, item in enumerate(data):
             subj = item['subject']
             left_p = item['left_pairs']
             left_h = item['left_hours']
@@ -1161,13 +1163,36 @@ async def handle_rem_show(call: CallbackQuery):
             if rofl:
                 line = rofl_replace(line)
             lines.append(line)
-    kb = InlineKeyboardBuilder()
+            kb.row(types.InlineKeyboardButton(text=f"📅 {subj}", callback_data=f"rem_subj:{group}:{sem}:{idx}"))
+
     other_sem = "s2" if sem == "s1" else "s1"
     other_sem_name = "2 семестр" if sem == "s1" else "1 семестр"
     if rofl: other_sem_name = rofl_replace(other_sem_name)
     kb.row(types.InlineKeyboardButton(text=other_sem_name, callback_data=f"rem_show:{group}:{other_sem}"))
     kb.row(types.InlineKeyboardButton(text=("Другая група" if rofl else "Другая группа"), callback_data=f"rem_menu:{group}"))
-    kb.row(types.InlineKeyboardButton(text=("Нозад" if rofl else "Назад"), callback_data=f"actual:g:{group}"))
+    kb.row(types.InlineKeyboardButton(text=("Нозад" if rofl else "Назад"), callback_data=f"more:g:{group}"))
+    await call.message.edit_text("\n".join(lines), reply_markup=kb.as_markup(), parse_mode="HTML")
+
+@dp.callback_query(F.data.startswith("rem_subj:"))
+async def handle_rem_subj(call: CallbackQuery):
+    _, group, sem, idx_str = call.data.split(":", 3)
+    idx = int(idx_str)
+    rofl = get_user_rofl_mode(call.from_user.id)
+    await call.answer("Загружаю даты...")
+    all_data = await asyncio.to_thread(fetch_remaining_pairs_sync, group, sem)
+    if idx >= len(all_data):
+        await call.answer("Данные устарели, откройте заново", show_alert=True)
+        return
+    subj_data = all_data[idx]
+    subj = subj_data['subject']
+    dates = subj_data['dates']
+
+    lines = [f"<b>{'Даты пяр' if rofl else 'Даты пар'} — {subj}</b>\n"]
+    for d in dates:
+        lines.append(d.strftime("%d.%m.%Y"))
+
+    kb = InlineKeyboardBuilder()
+    kb.row(types.InlineKeyboardButton(text=("Нозад" if rofl else "Назад"), callback_data=f"rem_show:{group}:{sem}"))
     await call.message.edit_text("\n".join(lines), reply_markup=kb.as_markup(), parse_mode="HTML")
 
 async def main():
