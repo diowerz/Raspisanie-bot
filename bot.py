@@ -469,7 +469,6 @@ MONTH_MAP_RU = {
 MONTH_NAMES_NOM = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"]
 
 def _parse_month_days_from_text(text, acad_start_year):
-    """Извлекает даты и номера пар из текста 'Пары предмета'."""
     dates_pairs = {}
     current_month = None
     pending_day = None
@@ -578,7 +577,12 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
             hours_txt = tds[1].get_text("\n", strip=True)
 
         m_sub = re.search(r'п/гр\s*([\d,\s]+)', group_txt, re.I)
-        subgroup = f"п/гр {re.sub(r'\\s+', ' ', m_sub.group(1)).strip()}" if m_sub else ""
+        if m_sub:
+            sub_norm = re.sub(r'\s+', ' ', m_sub.group(1)).strip()
+            subgroup = f"п/гр {sub_norm}"
+        else:
+            subgroup = ""
+
         subject_clean = re.sub(r'\(?\s*п/гр[^)]*\)?', '', subj_txt).strip()
 
         passed_pairs, passed_hours, plan_hours, left_hours, left_pairs, plan_status = _parse_hours_block(hours_txt)
@@ -632,7 +636,6 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
             stats[key] = item
 
     if not stats:
-        # fallback: ищем div-карточки
         for tag in soup.find_all(True):
             txt = tag.get_text("\n", strip=True)
             if txt.count("Часы предмета") != 1:
@@ -649,7 +652,8 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
             for l in lines[:idx]:
                 m = re.search(r'п/гр\s*([\d,\s]+)', l, re.I)
                 if m:
-                    subgroup = "п/гр " + re.sub(r'\s+', ' ', m.group(1).strip())
+                    sub_val = re.sub(r'\s+', ' ', m.group(1).strip())
+                    subgroup = "п/гр " + sub_val
                     break
 
             subject = None
@@ -1265,7 +1269,10 @@ async def render_settings(user_id, entity_encoded):
     kb.row(types.InlineKeyboardButton(text=notif_text, callback_data=f"toggle_notif:{entity_encoded}"))
     rofl_text = B("Рофлрежим: [Вкл]") if rofl_enabled else B("Рофлрежим: [Выкл]")
     kb.row(types.InlineKeyboardButton(text=rofl_text, callback_data=f"toggle_rofl:{entity_encoded}"))
-    kb.row(types.InlineKeyboardButton(text=B("Назад"), callback_data=f"back_settings:{entity_encoded}"))
+    kb.row(
+        types.InlineKeyboardButton(text=B("Назад"), callback_data=f"back_settings:{entity_encoded}"),
+        types.InlineKeyboardButton(text=B("Главное меню"), callback_data="home")
+    )
     text = (
         f"<b>{B('Настройки')}</b>\n\n"
         f"{B('Основная группа')}: <b>{current_group}</b>\n"
@@ -1297,12 +1304,14 @@ async def render_calendar(year, month, entity_encoded):
                 date_str = f"{year}-{month:02d}-{day:02d}"
                 row.append(types.InlineKeyboardButton(text=str(day), callback_data=f"date:{date_str}:{entity_encoded}"))
         kb.row(*row)
-    kb.row(types.InlineKeyboardButton(text="Назад", callback_data=f"date:{now_samara().strftime('%Y-%m-%d')}:{entity_encoded}"))
+    kb.row(
+        types.InlineKeyboardButton(text="Назад", callback_data=f"date:{now_samara().strftime('%Y-%m-%d')}:{entity_encoded}"),
+        types.InlineKeyboardButton(text="Главное меню", callback_data="home")
+    )
     return f"<b>Выберите дату</b>", kb.as_markup()
 
 async def render_list_menu(entities, type_prefix, is_teacher, back_cb):
     kb = InlineKeyboardBuilder()
-    # по 2 кнопки в ряд
     btn_list = []
     for e in entities:
         btn_list.append(types.InlineKeyboardButton(text=e, callback_data=f"{type_prefix}:{e}"))
@@ -1596,8 +1605,6 @@ async def handle_back_settings(call: CallbackQuery):
     today = now_samara()
     user_id = call.from_user.id
     main_group = get_user_main_group(user_id)
-    is_home = (not is_teacher and entity == main_group and today.strftime("%Y-%m-%d") == today.strftime("%Y-%m-%d"))
-    # Точнее: если это основная группа и сегодня
     is_home = (not is_teacher and entity == main_group)
     text, markup = await render_schedule(today, entity, is_teacher, user_id=user_id, is_home=is_home)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
@@ -1671,7 +1678,6 @@ async def handle_rem_show(call: CallbackQuery):
     if not data:
         lines.append("Пока пусто" if period == "s2" else "Нет данных или не удалось распарсить.")
     else:
-        # группировка по 3 предмета в blockquote expandable
         chunk = []
         for idx, item in enumerate(data):
             subj = item['subject']
