@@ -540,10 +540,23 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
     stats = {}
     totals = {}
 
+    ahead_col_idx = None
+    last_col_idx = None
+    header_tr = soup.find("tr")
+    if header_tr:
+        ths = [th.get_text(" ", strip=True).lower() for th in header_tr.find_all(["th", "td"])]
+        for idx, h_txt in enumerate(ths):
+            if "впереди" in h_txt:
+                ahead_col_idx = idx
+            elif "последн" in h_txt:
+                last_col_idx = idx
+
     for tr in soup.find_all("tr"):
         txt = tr.get_text("\n", strip=True)
+        tds = tr.find_all("td", recursive=False) or tr.find_all("td")
+
         if "Итого" in txt and ("пар" in txt or "ч" in txt):
-            for td in tr.find_all("td"):
+            for idx, td in enumerate(tds):
                 t_d = td.get_text(" ", strip=True)
                 mp = re.search(r'(\d+)\s*пар[\s·•\-–—\n]*(\d+)\s*ч(?:\s*из\s*(\d+))?', t_d, re.I)
                 if mp:
@@ -551,24 +564,19 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
                     totals['passed_hours'] = int(mp.group(2))
                     if mp.group(3):
                         totals['plan_hours'] = int(mp.group(3))
-                elif re.fullmatch(r'\d+', t_d):
+                elif ahead_col_idx is not None and idx == ahead_col_idx and re.fullmatch(r'\d+', t_d):
+                    totals['ahead_pairs'] = int(t_d)
+                elif ahead_col_idx is None and idx == len(tds) - 1 and re.fullmatch(r'\d+', t_d):
                     totals['ahead_pairs'] = int(t_d)
             continue
 
-        if "Часы предмета" not in txt:
+        if "Часы предмета" not in txt or len(tds) < 2:
             continue
 
-        tds = tr.find_all("td", recursive=False)
-        if not tds:
-            tds = tr.find_all("td")
-        if len(tds) < 2:
-            continue
-
-        hours_idx = None
-        for idx, td in enumerate(tds):
-            if "Часы предмета" in td.get_text(" ", strip=True):
-                hours_idx = idx
-                break
+        hours_idx = next(
+            (idx for idx, td in enumerate(tds) if "Часы предмета" in td.get_text(" ", strip=True)),
+            None,
+        )
         if hours_idx is None:
             continue
 
@@ -578,7 +586,8 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
         subject_raw = ""
         for idx in range(hours_idx - 1, -1, -1):
             cell_txt = tds[idx].get_text(" ", strip=True)
-            if not cell_txt: continue
+            if not cell_txt:
+                continue
             m_sub = re.search(r'п/гр\s*([\d,\s]+)', cell_txt, re.I)
             if m_sub:
                 sub_val = re.sub(r'\s+', ' ', m_sub.group(1).strip())
@@ -602,21 +611,26 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
 
         passed_pairs, passed_hours, plan_hours, left_hours, left_pairs, plan_status = _parse_hours_block(hours_txt)
 
-        ahead_txt = ""
+        ahead_pairs = None
         last_txt = ""
-        right_cells = [td.get_text(" ", strip=True) for td in tds[hours_idx + 1:]]
-        for rc in right_cells:
-            if not rc: continue
-            if re.fullmatch(r'\d{2}\.\d{2}', rc) and not last_txt:
-                last_txt = rc
-            elif (rc in ("—", "-", "–") or re.fullmatch(r'\d+', rc)) and not ahead_txt:
-                ahead_txt = rc
+        if ahead_col_idx is not None and ahead_col_idx < len(tds):
+            ah_raw = tds[ahead_col_idx].get_text(" ", strip=True)
+            if re.fullmatch(r'\d+', ah_raw):
+                ahead_pairs = int(ah_raw)
+        if last_col_idx is not None and last_col_idx < len(tds):
+            lt_raw = tds[last_col_idx].get_text(" ", strip=True)
+            if re.fullmatch(r'\d{2}\.\d{2}', lt_raw):
+                last_txt = lt_raw
 
-        if ahead_txt in ("—", "-", "–", ""):
-            ahead_pairs = None
-        else:
-            m_ah = re.search(r'\d+', ahead_txt)
-            ahead_pairs = int(m_ah.group(0)) if m_ah else None
+        if ahead_pairs is None or not last_txt:
+            for td in tds[hours_idx + 1:]:
+                rc = td.get_text(" ", strip=True)
+                if not rc:
+                    continue
+                if not last_txt and re.fullmatch(r'\d{2}\.\d{2}', rc):
+                    last_txt = rc
+                elif ahead_pairs is None and re.fullmatch(r'\d+', rc):
+                    ahead_pairs = int(rc)
 
         last_passed = last_txt if last_txt else "—"
 
@@ -655,7 +669,7 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
                 base['passed_pairs'] = passed_pairs
                 base['passed_hours'] = passed_hours
             if ahead_pairs is not None:
-                base['ahead_pairs'] = ahead_pairs
+                base['ahead_pairs'] = (base.get('ahead_pairs') or 0) + ahead_pairs
             if last_passed and last_passed != "—":
                 base['last_passed'] = last_passed
             base['dates_pairs'].update(dates_pairs)
@@ -732,13 +746,14 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
             if key not in stats:
                 stats[key] = item
 
-    if not totals:
-        totals = {
-            'passed_pairs': sum(v.get('passed_pairs') or 0 for v in stats.values()),
-            'passed_hours': sum(v.get('passed_hours') or 0 for v in stats.values()),
-            'plan_hours': sum(v.get('plan_hours') or 0 for v in stats.values()),
-            'ahead_pairs': sum(v.get('ahead_pairs') or 0 for v in stats.values()),
-        }
+    if 'ahead_pairs' not in totals:
+        totals['ahead_pairs'] = sum(v.get('ahead_pairs') or 0 for v in stats.values())
+    if 'passed_pairs' not in totals:
+        totals['passed_pairs'] = sum(v.get('passed_pairs') or 0 for v in stats.values())
+    if 'passed_hours' not in totals:
+        totals['passed_hours'] = sum(v.get('passed_hours') or 0 for v in stats.values())
+    if 'plan_hours' not in totals:
+        totals['plan_hours'] = sum(v.get('plan_hours') or 0 for v in stats.values())
     return stats, totals
 
 def _fetch_plan_stats_html(group: str, period: str):
@@ -1709,13 +1724,15 @@ async def handle_rem_show(call: CallbackQuery):
         th = totals.get('passed_hours')
         ph = totals.get('plan_hours')
         ah = totals.get('ahead_pairs')
+        if ah is None:
+            ah = sum(x.get('ahead_pairs') or 0 for x in data)
         if tp is not None and th is not None:
             itogo = rofl_replace("Итого") if rofl else "Итого"
             if ph:
                 tot_line = f"<code>{itogo}: {tp} пар · {th} ч из {ph} ч</code>"
             else:
                 tot_line = f"<code>{itogo}: {tp} пар · {th} ч</code>"
-            if ah is not None:
+            if ah:
                 aw_lbl = rofl_replace("впереди") if rofl else "впереди"
                 tot_line += f" · {aw_lbl}: <b>{ah}</b>"
             lines.append(tot_line)
@@ -1949,3 +1966,4 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+```[cite: 1, 2, 3]
