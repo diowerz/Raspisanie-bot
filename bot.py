@@ -22,7 +22,6 @@ import recurring_ical_events
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-# --- НАСТРОЙКИ ---
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 if not BOT_TOKEN:
     raise ValueError("Переменная BOT_TOKEN не задана!")
@@ -70,8 +69,9 @@ USER_SETTINGS = {}
 
 REM_CACHE = {}
 REM_CACHE_TTL = 300
+ICS_MAP_CACHE = {}
+ICS_MAP_TTL = 300
 
-# --- СОХРАНЕНИЕ СОСТОЯНИЯ ---
 DATA_DIR = os.getenv('DATA_DIR', '/app/data')
 MESSAGES_FILE = os.path.join(DATA_DIR, 'active_messages.json')
 SCHEDULE_CACHE_FILE = os.path.join(DATA_DIR, 'schedule_cache.json')
@@ -153,7 +153,8 @@ def load_schedule_cache():
     global SCHEDULE_CACHE, BELL_TIMES
     try:
         os.makedirs(DATA_DIR, exist_ok=True)
-        if not os.path.exists(SCHEDULE_CACHE_FILE): return
+        if not os.path.exists(SCHEDULE_CACHE_FILE):
+            return
         with open(SCHEDULE_CACHE_FILE, 'r', encoding='utf-8') as f:
             data = json.load(f)
         restored = {}
@@ -194,7 +195,6 @@ def save_schedule_cache():
     except Exception as e:
         logging.error(f"Ошибка сохранения кэша: {e}")
 
-# --- РОФЛРЕЖИМ ---
 ROFL_REPLACEMENTS = {
     "ОСТАВШИЕСЯ ПАРЫ": "АСТАВШИИСЯ ПЯРЫ",
     "Оставшиеся пары": "Аставшиися пяры",
@@ -239,6 +239,8 @@ ROFL_REPLACEMENTS = {
     "Выберите группу": "Выберити групу",
     "Выберите преподавателя": "Выберити припода",
     "Выберите дату": "Выберити дяту",
+    "Выбрать дату": "Вибрать дяту",
+    "Событие": "сабыте",
     "Назад": "Нозад",
     "пара": "пяра",
     "пары": "пяры",
@@ -273,7 +275,6 @@ def rofl_replace(text: str) -> str:
         result = result.replace(old, ROFL_REPLACEMENTS[old])
     return result
 
-# --- ВСПОМОГАТЕЛЬНЫЕ ---
 def now_samara():
     return datetime.now(SAMARA_TZ)
 
@@ -285,13 +286,15 @@ def _shift_date(d, delta):
 
 def _is_class_hours(now):
     wd = now.weekday()
-    if wd == 6: return False
+    if wd == 6:
+        return False
     bells = SATURDAY_BELLS if wd == 5 else STANDARD_BELLS
     times = []
     for _, rng in bells:
         for hh, mm in re.findall(r'(\d{1,2}):(\d{2})', rng):
             times.append((int(hh), int(mm)))
-    if not times: return False
+    if not times:
+        return False
     cur = (now.hour, now.minute)
     return min(times) <= cur <= max(times)
 
@@ -308,7 +311,8 @@ def _format_changed_dates(dates, is_new=False, rofl=False):
     return rofl_replace(res) if rofl else res
 
 def fmt_cabinet(cab: str) -> str:
-    if not cab: return ""
+    if not cab:
+        return ""
     c_low = cab.lower()
     if any(w in c_low for w in ["зал", "библиотека", "лаборатория", "мастерская", "бассейн", "актовый", "сигма", "кт", "коворкинг", "студия", "площадка", "стадион", "корпус"]):
         return cab
@@ -334,114 +338,263 @@ def _progress_bar(done, total, width=10):
     filled = int(round(ratio * width))
     return "▰" * filled + "▱" * (width - filled)
 
+def _period_for_date(d):
+    if isinstance(d, datetime):
+        d = d.date()
+    if d.month >= 9 or d.month == 1:
+        return "s1"
+    if 2 <= d.month <= 7:
+        return "s2"
+    return "s1"
+
+def _pair_num_from_time(t):
+    for num_str, rng in STANDARD_BELLS + SATURDAY_BELLS:
+        tm = re.search(r'(\d{1,2}):(\d{2})', rng)
+        if not tm:
+            continue
+        hh = int(tm.group(1))
+        mm = int(tm.group(2))
+        start_min = hh * 60 + mm
+        cur = t.hour * 60 + t.minute
+        if abs(cur - start_min) <= 10:
+            return int(num_str)
+    return 0
+
+def _fetch_ics_dates_map(group: str, period: str):
+    now = now_samara()
+    acad_start_year = now.year if now.month >= 8 else now.year - 1
+    if period == "s1":
+        start_dt = datetime(acad_start_year, 9, 1, tzinfo=SAMARA_TZ)
+        end_dt = datetime(acad_start_year + 1, 1, 31, 23, 59, tzinfo=SAMARA_TZ)
+    elif period == "s2":
+        start_dt = datetime(acad_start_year + 1, 2, 1, tzinfo=SAMARA_TZ)
+        end_dt = datetime(acad_start_year + 1, 7, 31, 23, 59, tzinfo=SAMARA_TZ)
+    else:
+        start_dt = datetime(acad_start_year, 9, 1, tzinfo=SAMARA_TZ)
+        end_dt = datetime(acad_start_year + 1, 7, 31, 23, 59, tzinfo=SAMARA_TZ)
+
+    url = f"{BASE_URL}/rasp/cal/group/{quote(group)}.ics"
+    try:
+        r = requests.get(url, headers=HEADERS, timeout=20, proxies=PROXIES, verify=False)
+        if r.status_code != 200:
+            logging.error(f"ICS fetch error: status {r.status_code}")
+            return {}
+        cal = Calendar.from_ical(r.content)
+        expanded = recurring_ical_events.of(cal).between(start_dt, end_dt)
+    except Exception as e:
+        logging.error(f"ICS parse/expand error: {e}")
+        return {}
+
+    result = {}
+    for ev in expanded:
+        summary = str(ev.get('SUMMARY', '')).strip()
+        if not summary:
+            continue
+        base = summary.split(" · ")[0].strip()
+        low = base.lower()
+        if "разговоры о важном" in low or "час общения" in low:
+            continue
+        dtstart = ev.get('DTSTART')
+        dtend = ev.get('DTEND')
+        if not dtstart:
+            continue
+        start = dtstart.dt
+        if isinstance(start, datetime):
+            if start.tzinfo is None:
+                start = start.replace(tzinfo=SAMARA_TZ)
+        else:
+            start = datetime.combine(start, datetime.min.time(), tzinfo=SAMARA_TZ)
+        if dtend is not None:
+            end = dtend.dt
+            if isinstance(end, datetime):
+                if end.tzinfo is None:
+                    end = end.replace(tzinfo=SAMARA_TZ)
+            else:
+                end = datetime.combine(end, datetime.min.time(), tzinfo=SAMARA_TZ)
+        else:
+            end = start + timedelta(hours=1, minutes=30)
+        d = start.date()
+        key = _normalize_subject(base)
+        if key not in result:
+            result[key] = {'subject': base, 'counts': {}, 'events': []}
+        result[key]['counts'][d] = result[key]['counts'].get(d, 0) + 1
+        result[key]['events'].append((start, end))
+    return result
+
+def _get_ics_map_cached_sync(group, period):
+    key = (group, period)
+    now_ts = time.time()
+    if key in ICS_MAP_CACHE and now_ts - ICS_MAP_CACHE[key][0] < ICS_MAP_TTL:
+        return ICS_MAP_CACHE[key][1]
+    m = _fetch_ics_dates_map(group, period)
+    ICS_MAP_CACHE[key] = (now_ts, m)
+    return m
+
 def fetch_day_data_sync(d, entity, is_teacher=False):
     date_str = d.strftime("%Y-%m-%d")
     url = f"{BASE_URL}/rasp/?m=teacher&d={date_str}&q={quote(entity)}" if is_teacher else f"{BASE_URL}/rasp/?d={date_str}"
     try:
         r = requests.get(url, headers=HEADERS, timeout=15, proxies=PROXIES, verify=False)
         r.encoding = "utf-8"
-        if r.status_code in (403, 429) or r.status_code >= 500: return None
+        if r.status_code in (403, 429) or r.status_code >= 500:
+            return None
     except Exception as e:
         logging.error(f"Network error: {e}")
         return None
+
     soup = BeautifulSoup(r.text, "html.parser")
+    container = None
     if is_teacher:
         card = soup.find("div", class_="card one") or soup.find("section", class_="card")
-        if not card: return []
-        container = card
+        if card:
+            container = card
     else:
         target_group = _normalize_group(entity)
-        container = None
         for c in soup.find_all("section", class_="card"):
             if target_group in _normalize_group(c.get("data-n", "")):
                 container = c
                 break
-        if not container: return []
+
     raw_lessons = []
-    for slot in container.find_all("div", class_="slot"):
-        if "free" in slot.get("class", []): continue
-        slot_start = slot.get("data-start", ""); slot_end = slot.get("data-end", "")
-        if not slot_start or not slot_end: continue
-        is_dist = "дистанционно" in slot.get_text(separator=" ", strip=True).lower()
-        num_div = slot.find("div", class_="n")
-        base_pair_num = int(num_div.find("b").text.strip()) if num_div and num_div.find("b") else 0
-        it_divs = slot.find_all("div", class_="it")
-        if not it_divs: continue
-        slot_items = []
-        for it_div in it_divs:
-            raw_text = it_div.get_text(separator="\n", strip=True)
-            raw_text = re.sub(r'(\d{1,2}:\d{2})\s*\n\s*[-–—−]?\s*\n\s*(\d{1,2}:\d{2})', r'\1-\2', raw_text)
-            lines = [line.strip() for line in raw_text.split("\n") if line.strip()]
-            c_subj=c_teach=c_cab=c_start=c_end=c_group=None
-            def flush():
-                nonlocal c_subj,c_teach,c_cab,c_start,c_end,c_group
-                if c_subj: slot_items.append({"subject":c_subj,"teacher":c_teach,"cabinet":c_cab,"start":c_start,"end":c_end,"group":c_group})
-                c_subj=c_teach=c_cab=c_start=c_end=c_group=None
-            for line in lines:
-                tm = re.search(r'(\d{1,2}:\d{2})\s*[-–—−]\s*(\d{1,2}:\d{2})', line)
-                if tm: c_start=tm.group(1); c_end=tm.group(2); flush()
-                else:
-                    fm = re.search(r'^с\s*(\d{1,2}:\d{2})', line, re.IGNORECASE)
-                    if fm: c_start=fm.group(1); c_end=None; flush()
+    if container is not None:
+        for slot in container.find_all("div", class_="slot"):
+            if "free" in slot.get("class", []):
+                continue
+            slot_start = slot.get("data-start", "")
+            slot_end = slot.get("data-end", "")
+            if not slot_start or not slot_end:
+                continue
+            is_dist = "дистанционно" in slot.get_text(separator=" ", strip=True).lower()
+            num_div = slot.find("div", class_="n")
+            base_pair_num = int(num_div.find("b").text.strip()) if num_div and num_div.find("b") else 0
+            it_divs = slot.find_all("div", class_="it")
+            if not it_divs:
+                continue
+            slot_items = []
+            for it_div in it_divs:
+                raw_text = it_div.get_text(separator="\n", strip=True)
+                raw_text = re.sub(r'(\d{1,2}:\d{2})\s*\n\s*[-–—−]?\s*\n\s*(\d{1,2}:\d{2})', r'\1-\2', raw_text)
+                lines = [line.strip() for line in raw_text.split("\n") if line.strip()]
+                c_subj = c_teach = c_cab = c_start = c_end = c_group = c_note = None
+
+                def flush():
+                    nonlocal c_subj, c_teach, c_cab, c_start, c_end, c_group, c_note
+                    if c_subj:
+                        slot_items.append({
+                            "subject": c_subj,
+                            "teacher": c_teach,
+                            "cabinet": c_cab,
+                            "start": c_start,
+                            "end": c_end,
+                            "group": c_group,
+                            "note": c_note
+                        })
+                    c_subj = c_teach = c_cab = c_start = c_end = c_group = c_note = None
+
+                for line in lines:
+                    tm = re.search(r'(\d{1,2}:\d{2})\s*[-–—−]\s*(\d{1,2}:\d{2})', line)
+                    if tm:
+                        c_start = tm.group(1)
+                        c_end = tm.group(2)
+                        flush()
                     else:
-                        if re.match(r'^п/гр', line, re.IGNORECASE): continue
-                        if not c_subj: c_subj=line
-                        elif "·" in line:
-                            p0,p1 = line.split("·",1); p0=p0.strip(); p1=p1.strip().replace("каб.","").strip()
-                            if is_teacher:
-                                gm=re.search(r'([А-Яа-я0-9\-]+)',p0)
-                                if gm: c_group=gm.group(1)
-                                c_cab=p1
+                        fm = re.search(r'^с\s*(\d{1,2}:\d{2})', line, re.IGNORECASE)
+                        if fm:
+                            c_start = fm.group(1)
+                            c_end = None
+                            flush()
+                        else:
+                            if re.match(r'^п/гр', line, re.IGNORECASE):
+                                continue
+                            if not c_subj:
+                                c_subj = line
+                            elif "·" in line:
+                                p0, p1 = line.split("·", 1)
+                                p0 = p0.strip()
+                                p1 = p1.strip().replace("каб.", "").strip()
+                                if is_teacher:
+                                    gm = re.search(r'([А-Яа-я0-9\-]+)', p0)
+                                    if gm:
+                                        c_group = gm.group(1)
+                                    c_cab = p1
+                                else:
+                                    c_teach = p0
+                                    c_cab = p1
+                            elif "каб." in line.lower():
+                                c_cab = line.lower().replace("каб.", "").strip()
+                            elif not c_teach and not c_group:
+                                if is_teacher:
+                                    gm = re.search(r'([А-Яа-я0-9\-]+)', line)
+                                    if gm:
+                                        c_group = gm.group(1)
+                                else:
+                                    c_teach = line.replace("·", "").strip()
+                            elif not c_cab:
+                                c_cab = line.replace("каб.", "").replace("·", "").strip()
                             else:
-                                c_teach=p0; c_cab=p1
-                        elif "каб." in line.lower(): c_cab=line.lower().replace("каб.","").strip()
-                        elif not c_teach and not c_group:
-                            if is_teacher:
-                                gm=re.search(r'([А-Яа-я0-9\-]+)',line)
-                                if gm: c_group=gm.group(1)
-                            else: c_teach=line.replace("·","").strip()
-                        elif not c_cab: c_cab=line.replace("каб.","").replace("·","").strip()
-                        else: flush(); c_subj=line
-            flush()
-        if len(slot_items) > 0:
-            for item in slot_items:
-                item["pair_num"] = base_pair_num
-                if not item.get("start"): item["start"] = slot_start
-                if not item.get("end"): item["end"] = slot_end
-                if item["start"] == item["end"]: item["start"] = slot_start; item["end"] = slot_end
+                                if c_note:
+                                    c_note += " " + line
+                                else:
+                                    c_note = line
+                flush()
 
-                subj_low = (item.get("subject") or "").lower()
-                is_event = ("разговоры о важном" in subj_low) or ("час общения" in subj_low)
-                if is_event:
-                    item["pair_num"] = 0
-                    if item["start"] in ("08:00", "08:30"):
-                        item["start"] = "08:00"
-                        item["end"] = "08:30"
-                    item["is_event"] = True
-                else:
-                    item["is_event"] = False
+            if len(slot_items) > 0:
+                for item in slot_items:
+                    item["pair_num"] = base_pair_num
+                    if not item.get("start"):
+                        item["start"] = slot_start
+                    if not item.get("end"):
+                        item["end"] = slot_end
+                    if item["start"] == item["end"]:
+                        item["start"] = slot_start
+                        item["end"] = slot_end
 
-            for item in slot_items:
-                try:
-                    st_time = datetime.strptime(item["start"], "%H:%M").time()
-                    en_time = datetime.strptime(item["end"], "%H:%M").time()
-                    if en_time.hour == 11 and en_time.minute == 40: en_time = datetime.strptime("11:30", "%H:%M").time()
-                    if st_time.hour == 11 and st_time.minute == 40: st_time = datetime.strptime("11:30", "%H:%M").time()
-                except ValueError: continue
-                item["teacher"] = re.sub(r'[\s·]+$','',item["teacher"]).strip() if item.get("teacher") else None
-                item["cabinet"] = re.sub(r'[\s·]+$','',item["cabinet"]).strip() if item.get("cabinet") else None
-                item["group"] = re.sub(r'[\s·]+$','',item["group"]).strip() if item.get("group") else None
-                raw_lessons.append({
-                    "pair_num": item["pair_num"], "start_time": st_time, "end_time": en_time,
-                    "subject": item["subject"], "teacher": item["teacher"], "group": item["group"],
-                    "cabinet": item["cabinet"], "is_distance": is_dist,
-                    "is_event": item.get("is_event", False)
-                })
-    grouped={}
-    for les in raw_lessons: grouped.setdefault(les['pair_num'],[]).append(les)
-    final=[]
-    for base,grp in grouped.items():
-        grp.sort(key=lambda x:x['start_time'])
+                    subj_low = (item.get("subject") or "").lower()
+                    note_low = (item.get("note") or "").lower()
+                    is_rv = ("разговоры о важном" in subj_low) or ("час общения" in subj_low)
+                    is_event = is_rv or ("впр" in note_low) or ("впр" in subj_low)
+                    if is_event:
+                        if is_rv:
+                            item["pair_num"] = 0
+                            if item["start"] in ("08:00", "08:30"):
+                                item["start"] = "08:00"
+                                item["end"] = "08:30"
+                        item["is_event"] = True
+                    else:
+                        item["is_event"] = False
+
+                for item in slot_items:
+                    try:
+                        st_time = datetime.strptime(item["start"], "%H:%M").time()
+                        en_time = datetime.strptime(item["end"], "%H:%M").time()
+                        if en_time.hour == 11 and en_time.minute == 40:
+                            en_time = datetime.strptime("11:30", "%H:%M").time()
+                        if st_time.hour == 11 and st_time.minute == 40:
+                            st_time = datetime.strptime("11:30", "%H:%M").time()
+                    except ValueError:
+                        continue
+                    item["teacher"] = re.sub(r'[\s·]+$', '', item["teacher"]).strip() if item.get("teacher") else None
+                    item["cabinet"] = re.sub(r'[\s·]+$', '', item["cabinet"]).strip() if item.get("cabinet") else None
+                    item["group"] = re.sub(r'[\s·]+$', '', item["group"]).strip() if item.get("group") else None
+                    raw_lessons.append({
+                        "pair_num": item["pair_num"],
+                        "start_time": st_time,
+                        "end_time": en_time,
+                        "subject": item["subject"],
+                        "teacher": item["teacher"],
+                        "group": item["group"],
+                        "cabinet": item["cabinet"],
+                        "is_distance": is_dist,
+                        "is_event": item.get("is_event", False),
+                        "note": item.get("note")
+                    })
+
+    grouped = {}
+    for les in raw_lessons:
+        grouped.setdefault(les['pair_num'], []).append(les)
+    final = []
+    for base, grp in grouped.items():
+        grp.sort(key=lambda x: x['start_time'])
         merged = []
         for item in grp:
             match = next((m for m in merged if m['subject'] == item['subject'] and m['start_time'] == item['start_time']), None)
@@ -452,15 +605,89 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
                     match['cabinet'] = f"{match['cabinet']} / {item['cabinet']}" if match.get('cabinet') else item['cabinet']
                 if item.get('group') and item['group'] != match.get('group'):
                     match['group'] = f"{match['group']} / {item['group']}" if match.get('group') else item['group']
+                if item.get('note'):
+                    if match.get('note') and item['note'] not in match['note']:
+                        match['note'] += " " + item['note']
+                    elif not match.get('note'):
+                        match['note'] = item['note']
             else:
                 merged.append(item)
-        for i,les in enumerate(merged):
-            les['display_num']=str(base) if i==0 else f"{base}.5" if i==1 else f"{base}.75" if i==2 else f"{base}.{i}"
+        for i, les in enumerate(merged):
+            if base == 0:
+                les['display_num'] = "0"
+            else:
+                les['display_num'] = str(base) if i == 0 else f"{base}.5" if i == 1 else f"{base}.75" if i == 2 else f"{base}.{i}"
             final.append(les)
-    final.sort(key=lambda x:(x['pair_num'],x['start_time']))
+    final.sort(key=lambda x: (x['pair_num'], x['start_time']))
+
+    if not is_teacher:
+        try:
+            period = _period_for_date(d)
+            ics_map = _get_ics_map_cached_sync(entity, period)
+            day = d.date()
+            existing = set()
+            for les in final:
+                existing.add((_normalize_subject(les['subject']), les['start_time'].strftime('%H:%M')))
+            for key_subj, data in ics_map.items():
+                for (start_dt, end_dt) in data.get('events', []):
+                    if start_dt.date() != day:
+                        continue
+                    st = start_dt.time()
+                    en = end_dt.time()
+                    subj_name = data['subject']
+                    norm = _normalize_subject(subj_name)
+                    if (norm, st.strftime('%H:%M')) in existing:
+                        continue
+                    dup = False
+                    for les in final:
+                        if _normalize_subject(les['subject']) == norm and abs((les['start_time'].hour * 60 + les['start_time'].minute) - (st.hour * 60 + st.minute)) <= 5:
+                            dup = True
+                            break
+                    if dup:
+                        continue
+                    subj_low = subj_name.lower()
+                    if "разговоры о важном" in subj_low or "час общения" in subj_low:
+                        pair_num = 0
+                        st = datetime.strptime("08:00", "%H:%M").time()
+                        en = datetime.strptime("08:30", "%H:%M").time()
+                        is_ev = True
+                    else:
+                        pair_num = _pair_num_from_time(st)
+                        is_ev = "впр" in subj_low
+                    final.append({
+                        "pair_num": pair_num,
+                        "start_time": st,
+                        "end_time": en,
+                        "subject": subj_name,
+                        "teacher": None,
+                        "group": None,
+                        "cabinet": None,
+                        "is_distance": False,
+                        "is_event": is_ev,
+                        "note": None,
+                        "display_num": "0" if pair_num == 0 else str(pair_num)
+                    })
+                    existing.add((norm, st.strftime('%H:%M')))
+            final.sort(key=lambda x: (x['pair_num'], x['start_time']))
+        except Exception as e:
+            logging.error(f"ICS merge error: {e}")
+
     return final
 
-# --- ПАРСИНГ ОСТАВШИХСЯ ПАР ---
+def _compute_from_ics(events):
+    now_dt = now_samara()
+    ahead = 0
+    last_passed_dt = None
+    for (start_dt, end_dt) in events:
+        if end_dt <= now_dt:
+            if last_passed_dt is None or end_dt > last_passed_dt:
+                last_passed_dt = end_dt
+        else:
+            ahead += 1
+    ahead_result = ahead if ahead > 0 else None
+    last_result = last_passed_dt.date().strftime('%d.%m') if last_passed_dt else '—'
+    return ahead_result, last_result
+
 MONTH_MAP_RU = {
     'январь': 1, 'февраль': 2, 'март': 3, 'апрель': 4, 'май': 5, 'июнь': 6,
     'июль': 7, 'август': 8, 'сентябрь': 9, 'октябрь': 10, 'ноябрь': 11, 'декабрь': 12
@@ -687,7 +914,8 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
 
             lines = [l.strip() for l in txt.split("\n") if l.strip()]
             idx = next((i for i, l in enumerate(lines) if "Часы предмета" in l), -1)
-            if idx < 0: continue
+            if idx < 0:
+                continue
 
             subgroup = ""
             for l in lines[:idx]:
@@ -700,16 +928,22 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
             subject = None
             for l in reversed(lines[:idx]):
                 l_low = l.lower()
-                if re.fullmatch(r'[А-ЯA-Zа-яa-z]{1,4}-\d{2}-\d', l): continue
-                if l_low.startswith("п/гр") or l_low.startswith("подгр"): continue
-                if l_low in ("пары", "события", "предмет", "группы", "преподаватели", "кабинеты", "экзамены", "впереди", "последняя"): continue
-                if re.fullmatch(r'[\d\s.,—–-]+', l): continue
+                if re.fullmatch(r'[А-ЯA-Zа-яa-z]{1,4}-\d{2}-\d', l):
+                    continue
+                if l_low.startswith("п/гр") or l_low.startswith("подгр"):
+                    continue
+                if l_low in ("пары", "события", "предмет", "группы", "преподаватели", "кабинеты", "экзамены", "впереди", "последняя"):
+                    continue
+                if re.fullmatch(r'[\d\s.,—–-]+', l):
+                    continue
                 subject = l
                 break
-            if not subject: continue
+            if not subject:
+                continue
 
             subject_clean = re.sub(r'\(?\s*п/гр[^)]*\)?', '', subject).strip()
-            if not subject_clean: continue
+            if not subject_clean:
+                continue
 
             passed_pairs, passed_hours, plan_hours, left_hours, left_pairs, plan_status = _parse_hours_block(txt)
 
@@ -798,8 +1032,8 @@ def _fetch_plan_stats_html(group: str, period: str):
 
     if not html:
         if period == "year":
-            s1_stats, s1_totals = _fetch_plan_stats_html(group, "s1")
-            s2_stats, s2_totals = _fetch_plan_stats_html(group, "s2")
+            s1_stats, _ = _fetch_plan_stats_html(group, "s1")
+            s2_stats, _ = _fetch_plan_stats_html(group, "s2")
             merged = {}
             for src in (s1_stats, s2_stats):
                 for k, v in src.items():
@@ -829,84 +1063,6 @@ def _fetch_plan_stats_html(group: str, period: str):
         return {}, {}
 
     return _parse_plan_table_html(html, group, period, acad_start_year)
-
-def _fetch_ics_dates_map(group: str, period: str):
-    now = now_samara()
-    acad_start_year = now.year if now.month >= 8 else now.year - 1
-    if period == "s1":
-        start_dt = datetime(acad_start_year, 9, 1, tzinfo=SAMARA_TZ)
-        end_dt = datetime(acad_start_year + 1, 1, 31, 23, 59, tzinfo=SAMARA_TZ)
-    elif period == "s2":
-        start_dt = datetime(acad_start_year + 1, 2, 1, tzinfo=SAMARA_TZ)
-        end_dt = datetime(acad_start_year + 1, 7, 31, 23, 59, tzinfo=SAMARA_TZ)
-    else:
-        start_dt = datetime(acad_start_year, 9, 1, tzinfo=SAMARA_TZ)
-        end_dt = datetime(acad_start_year + 1, 7, 31, 23, 59, tzinfo=SAMARA_TZ)
-
-    url = f"{BASE_URL}/rasp/cal/group/{quote(group)}.ics"
-    try:
-        r = requests.get(url, headers=HEADERS, timeout=20, proxies=PROXIES, verify=False)
-        if r.status_code != 200:
-            logging.error(f"ICS fetch error: status {r.status_code}")
-            return {}
-        cal = Calendar.from_ical(r.content)
-        expanded = recurring_ical_events.of(cal).between(start_dt, end_dt)
-    except Exception as e:
-        logging.error(f"ICS parse/expand error: {e}")
-        return {}
-
-    result = {}
-    for ev in expanded:
-        summary = str(ev.get('SUMMARY', '')).strip()
-        if not summary:
-            continue
-        base = summary.split(" · ")[0].strip()
-        low = base.lower()
-        if "разговоры о важном" in low or "час общения" in low:
-            continue
-        dtstart = ev.get('DTSTART')
-        dtend = ev.get('DTEND')
-        if not dtstart:
-            continue
-        start = dtstart.dt
-        if isinstance(start, datetime):
-            if start.tzinfo is None:
-                start = start.replace(tzinfo=SAMARA_TZ)
-        else:
-            start = datetime.combine(start, datetime.min.time(), tzinfo=SAMARA_TZ)
-        if dtend is not None:
-            end = dtend.dt
-            if isinstance(end, datetime):
-                if end.tzinfo is None:
-                    end = end.replace(tzinfo=SAMARA_TZ)
-            else:
-                end = datetime.combine(end, datetime.min.time(), tzinfo=SAMARA_TZ)
-        else:
-            end = start + timedelta(hours=1, minutes=30)
-        d = start.date()
-        key = _normalize_subject(base)
-        if key not in result:
-            result[key] = {'subject': base, 'counts': {}, 'events': []}
-        result[key]['counts'][d] = result[key]['counts'].get(d, 0) + 1
-        result[key]['events'].append((start, end))
-    return result
-
-def _compute_from_ics(events):
-    now_dt = now_samara()
-    ahead = 0
-    last_passed_dt = None
-    for (start_dt, end_dt) in events:
-        if end_dt <= now_dt:
-            if last_passed_dt is None or end_dt > last_passed_dt:
-                last_passed_dt = end_dt
-        else:
-            ahead += 1
-    ahead_result = ahead if ahead > 0 else None
-    if last_passed_dt is not None:
-        last_result = last_passed_dt.date().strftime('%d.%m')
-    else:
-        last_result = '—'
-    return ahead_result, last_result
 
 def fetch_subject_stats_sync(group: str, period: str = "s1"):
     html_stats, totals = _fetch_plan_stats_html(group, period)
@@ -1004,10 +1160,7 @@ def fetch_subject_stats_sync(group: str, period: str = "s1"):
                     left_pairs = left_hours // 2
                 future_dates = [d for d in dates_sorted if d > today]
                 ahead_pairs = sum(ics_counts.get(d, 1) for d in future_dates) or None
-                if past_dates:
-                    last_passed = max(past_dates).strftime('%d.%m')
-                else:
-                    last_passed = '—'
+                last_passed = max(past_dates).strftime('%d.%m') if past_dates else '—'
 
         plan_pairs = plan_hours // 2 if plan_hours else None
 
@@ -1061,6 +1214,8 @@ def compare_lessons(old_lessons, new_lessons):
                 (lesson.get('cabinet') or '').strip(),
                 (lesson.get('group') or '').strip(),
                 bool(lesson.get('is_distance')),
+                bool(lesson.get('is_event')),
+                (lesson.get('note') or '').strip(),
             ))
         return sorted(result)
     return signature(old_lessons) == signature(new_lessons)
@@ -1083,7 +1238,8 @@ async def get_schedule_for_date(target_date, entity, is_teacher=False):
 async def update_cache(notify=False, user_id=None):
     global LAST_GLOBAL_UPDATE, IS_UPDATING, BELL_TIMES
     async with UPDATE_LOCK:
-        if IS_UPDATING: return {}, {}
+        if IS_UPDATING:
+            return {}, {}
         IS_UPDATING = True
 
         if user_id:
@@ -1095,6 +1251,7 @@ async def update_cache(notify=False, user_id=None):
         checked_any = False
 
         sem = asyncio.Semaphore(8)
+
         async def fetch_one(g, date_obj, key):
             async with sem:
                 res = await asyncio.to_thread(fetch_day_data_sync, date_obj, g, False)
@@ -1112,7 +1269,8 @@ async def update_cache(notify=False, user_id=None):
         group_changed = {}
 
         for key, result in results:
-            if result is None: continue
+            if result is None:
+                continue
             checked_any = True
             g = key[0]
             ds = key[1]
@@ -1135,7 +1293,8 @@ async def update_cache(notify=False, user_id=None):
                 BELL_TIMES.add(les['end_time'].strftime("%H:%M"))
 
         save_schedule_cache()
-        if checked_any: LAST_GLOBAL_UPDATE = time.time()
+        if checked_any:
+            LAST_GLOBAL_UPDATE = time.time()
         IS_UPDATING = False
 
         if notify:
@@ -1152,7 +1311,8 @@ async def update_targeted_cache(entities_to_update, user_id=None):
     for entity, is_teacher, date_str in entities_to_update:
         date_obj = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
         new_lessons = await asyncio.to_thread(fetch_day_data_sync, date_obj, entity, is_teacher)
-        if new_lessons is None: continue
+        if new_lessons is None:
+            continue
         checked_any = True
         key = (entity, date_str)
         SCHEDULE_CACHE[key] = new_lessons
@@ -1160,7 +1320,8 @@ async def update_targeted_cache(entities_to_update, user_id=None):
             BELL_TIMES.add(les['start_time'].strftime("%H:%M"))
             BELL_TIMES.add(les['end_time'].strftime("%H:%M"))
     save_schedule_cache()
-    if checked_any: LAST_GLOBAL_UPDATE = time.time()
+    if checked_any:
+        LAST_GLOBAL_UPDATE = time.time()
     return [], []
 
 async def get_actual_start_date(entity, is_teacher=False):
@@ -1170,7 +1331,8 @@ async def get_actual_start_date(entity, is_teacher=False):
         check_date = today + timedelta(days=i)
         key = (entity, check_date.strftime("%Y-%m-%d"))
         lessons = SCHEDULE_CACHE.get(key, [])
-        if not lessons: continue
+        if not lessons:
+            continue
         if i == 0:
             if any(les['end_time'] > now_time for les in lessons):
                 return check_date
@@ -1179,20 +1341,27 @@ async def get_actual_start_date(entity, is_teacher=False):
     return today
 
 async def send_notifications(new_dates, changed_dates, target_group=None):
-    if not new_dates and not changed_dates: return
+    if not new_dates and not changed_dates:
+        return
     for user_id in list(SUBSCRIBERS):
-        if not get_user_notif_enabled(user_id): continue
-        if target_group and get_user_main_group(user_id) != target_group: continue
+        if not get_user_notif_enabled(user_id):
+            continue
+        if target_group and get_user_main_group(user_id) != target_group:
+            continue
         rofl = get_user_rofl_mode(user_id)
         messages = []
-        if new_dates: messages.append(_format_changed_dates(new_dates, is_new=True, rofl=rofl))
-        if changed_dates: messages.append(_format_changed_dates(changed_dates, is_new=False, rofl=rofl))
+        if new_dates:
+            messages.append(_format_changed_dates(new_dates, is_new=True, rofl=rofl))
+        if changed_dates:
+            messages.append(_format_changed_dates(changed_dates, is_new=False, rofl=rofl))
         text = "\n".join(messages)
         try:
             if str(user_id) in LAST_NOTIF_MSGS:
                 for msg_id in LAST_NOTIF_MSGS[str(user_id)]:
-                    try: await bot.delete_message(user_id, msg_id)
-                    except: pass
+                    try:
+                        await bot.delete_message(user_id, msg_id)
+                    except Exception:
+                        pass
                 LAST_NOTIF_MSGS.pop(str(user_id), None)
             msg = await bot.send_message(user_id, text)
             LAST_NOTIF_MSGS[str(user_id)] = [msg.message_id]
@@ -1205,11 +1374,17 @@ async def refresh_active_messages():
         try:
             text, markup = await render_schedule(
                 datetime.strptime(data['date_str'], "%Y-%m-%d").replace(tzinfo=SAMARA_TZ),
-                data['entity'], data['is_teacher'], user_id=user_id, is_home=data.get('is_home', False)
+                data['entity'],
+                data['is_teacher'],
+                user_id=user_id,
+                is_home=data.get('is_home', False)
             )
             await bot.edit_message_text(
-                text=text, chat_id=user_id, message_id=data['msg_id'],
-                reply_markup=markup, parse_mode="HTML"
+                text=text,
+                chat_id=user_id,
+                message_id=data['msg_id'],
+                reply_markup=markup,
+                parse_mode="HTML"
             )
         except TelegramBadRequest as e:
             if "message to edit not found" in e.message or "message can't be edited" in e.message:
@@ -1217,9 +1392,12 @@ async def refresh_active_messages():
                     msg = await bot.send_message(user_id, text, reply_markup=markup, parse_mode="HTML")
                     ACTIVE_MESSAGES[user_id]['msg_id'] = msg.message_id
                     save_state()
-                except: pass
-            elif "message is not modified" in e.message: pass
-            else: logging.error(f"Ошибка редактирования: {e}")
+                except Exception:
+                    pass
+            elif "message is not modified" in e.message:
+                pass
+            else:
+                logging.error(f"Ошибка редактирования: {e}")
         except Exception as e:
             logging.error(f"Ошибка обновления сообщения {user_id}: {e}")
 
@@ -1253,13 +1431,13 @@ async def background_scheduler():
 async def handle_webhook(request):
     try:
         await update_cache(notify=True)
-        if ACTIVE_MESSAGES: await refresh_active_messages()
+        if ACTIVE_MESSAGES:
+            await refresh_active_messages()
         return web.Response(text="OK")
     except Exception as e:
         logging.error(f"Ошибка вебхука: {e}")
         return web.Response(text=f"Error: {e}", status=500)
 
-# --- РЕНДЕР РАСПИСАНИЯ ---
 async def build_schedule_text(target_date, entity, is_teacher=False, user_id=None):
     lessons = await get_schedule_for_date(target_date, entity, is_teacher)
     months = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"]
@@ -1282,24 +1460,34 @@ async def build_schedule_text(target_date, entity, is_teacher=False, user_id=Non
         for les in lessons:
             ip = is_past_day or (is_today and les['end_time'] <= now_time)
             iw = is_today and les['start_time'] <= now_time < les['end_time']
-            if iw: status = "●"
-            elif ip: status = "×"
-            else: status = "○"
+            if iw:
+                status = "●"
+            elif ip:
+                status = "×"
+            else:
+                status = "○"
             time_str = f"<code>{les['start_time'].strftime('%H:%M')} - {les['end_time'].strftime('%H:%M')}</code>"
 
             info_lines = []
             if is_teacher:
-                if les.get('group'): info_lines.append(les['group'])
+                if les.get('group'):
+                    info_lines.append(les['group'])
             else:
-                if les.get('teacher'): info_lines.append(les['teacher'])
+                if les.get('teacher'):
+                    info_lines.append(les['teacher'])
             if les.get('is_distance'):
                 info_lines.append("дистанционно")
             elif les.get('cabinet'):
                 info_lines.append(fmt_cabinet(les['cabinet']))
+            if les.get('note'):
+                info_lines.append(les['note'])
 
             info_str = "\n".join([f"<i>{x}</i>" for x in info_lines if x])
 
-            pair_label = f"{les['display_num']} пара"
+            if les.get('is_event'):
+                pair_label = "Событие"
+            else:
+                pair_label = f"{les['display_num']} пара"
             if rofl:
                 pair_label = rofl_replace(pair_label)
 
@@ -1352,14 +1540,16 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None, i
 
 async def render_more_menu(user_id, entity_encoded):
     rofl = get_user_rofl_mode(user_id)
+
     def B(txt):
         return rofl_replace(txt) if rofl else txt
+
     kb = InlineKeyboardBuilder()
     kb.row(types.InlineKeyboardButton(text=B("Все группы"), callback_data=f"list_grp:{entity_encoded}"))
     kb.row(types.InlineKeyboardButton(text=B("Все преподаватели"), callback_data=f"list_teach:{entity_encoded}"))
     kb.row(types.InlineKeyboardButton(text=B("Оставшиеся пары"), callback_data=f"rem_menu:{entity_encoded}"))
     kb.row(
-        types.InlineKeyboardButton(text=B("Назад"), callback_data=f"home"),
+        types.InlineKeyboardButton(text=B("Назад"), callback_data="home"),
         types.InlineKeyboardButton(text=B("Главное меню"), callback_data="home")
     )
     text = f"<b>{B('Прочее')}</b>\n\n{B('Выберите действие:')}"
@@ -1370,8 +1560,10 @@ async def render_settings(user_id, entity_encoded):
     notif_enabled = get_user_notif_enabled(user_id)
     rofl_enabled = get_user_rofl_mode(user_id)
     kb = InlineKeyboardBuilder()
+
     def B(txt):
         return rofl_replace(txt) if rofl_enabled else txt
+
     kb.row(types.InlineKeyboardButton(text=B("— Основная группа —"), callback_data="ignore"))
     for g in GROUPS:
         btn_text = f"[ {g} ]" if g == current_group else g
@@ -1436,7 +1628,6 @@ async def render_list_menu(entities, type_prefix, is_teacher, back_cb):
     title = "Выберите преподавателя" if is_teacher else "Выберите группу"
     return f"<b>{title}</b>", kb.as_markup()
 
-# --- ХЕНДЛЕРЫ ---
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     user_id = message.from_user.id
@@ -1445,8 +1636,13 @@ async def cmd_start(message: types.Message):
     actual_date = await get_actual_start_date(main_group, False)
     text, markup = await render_schedule(actual_date, main_group, False, user_id=user_id, is_home=True)
     msg = await message.answer(text, reply_markup=markup, parse_mode="HTML")
-    ACTIVE_MESSAGES[user_id] = {'msg_id': msg.message_id, 'entity': main_group, 'is_teacher': False,
-                                'date_str': actual_date.strftime("%Y-%m-%d"), 'is_home': True}
+    ACTIVE_MESSAGES[user_id] = {
+        'msg_id': msg.message_id,
+        'entity': main_group,
+        'is_teacher': False,
+        'date_str': actual_date.strftime("%Y-%m-%d"),
+        'is_home': True
+    }
     save_state()
 
 @dp.message(Command("settings"))
@@ -1464,14 +1660,17 @@ async def cmd_raspupdate(message: types.Message):
         return
     await message.reply("Запускаю глобальное обновление...")
     await update_cache(notify=False, user_id=message.from_user.id)
-    if ACTIVE_MESSAGES: await refresh_active_messages()
+    if ACTIVE_MESSAGES:
+        await refresh_active_messages()
 
 @dp.message(F.chat.id == SIGNAL_CHAT_ID, F.text.contains("#ipek_update"))
 async def handle_signal(message: types.Message):
     global IS_UPDATING
-    if IS_UPDATING: return
+    if IS_UPDATING:
+        return
     await update_cache(notify=False)
-    if ACTIVE_MESSAGES: await refresh_active_messages()
+    if ACTIVE_MESSAGES:
+        await refresh_active_messages()
 
 @dp.callback_query(F.data == "ignore")
 async def ignore_cb(call: CallbackQuery):
@@ -1484,8 +1683,13 @@ async def handle_home(call: CallbackQuery):
     actual_date = await get_actual_start_date(main_group, False)
     text, markup = await render_schedule(actual_date, main_group, False, user_id=user_id, is_home=True)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
-    ACTIVE_MESSAGES[user_id] = {'msg_id': call.message.message_id, 'entity': main_group, 'is_teacher': False,
-                                'date_str': actual_date.strftime("%Y-%m-%d"), 'is_home': True}
+    ACTIVE_MESSAGES[user_id] = {
+        'msg_id': call.message.message_id,
+        'entity': main_group,
+        'is_teacher': False,
+        'date_str': actual_date.strftime("%Y-%m-%d"),
+        'is_home': True
+    }
     save_state()
     await call.answer()
 
@@ -1505,8 +1709,13 @@ async def handle_group_select(call: CallbackQuery):
     is_home = (group == main_group)
     text, markup = await render_schedule(today, group, False, user_id=user_id, is_home=is_home)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
-    ACTIVE_MESSAGES[user_id] = {'msg_id': call.message.message_id, 'entity': group, 'is_teacher': False,
-                                'date_str': today.strftime("%Y-%m-%d"), 'is_home': is_home}
+    ACTIVE_MESSAGES[user_id] = {
+        'msg_id': call.message.message_id,
+        'entity': group,
+        'is_teacher': False,
+        'date_str': today.strftime("%Y-%m-%d"),
+        'is_home': is_home
+    }
     save_state()
     await call.answer()
 
@@ -1517,8 +1726,13 @@ async def handle_teach_select(call: CallbackQuery):
     user_id = call.from_user.id
     text, markup = await render_schedule(today, teach, True, user_id=user_id, is_home=False)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
-    ACTIVE_MESSAGES[user_id] = {'msg_id': call.message.message_id, 'entity': teach, 'is_teacher': True,
-                                'date_str': today.strftime("%Y-%m-%d"), 'is_home': False}
+    ACTIVE_MESSAGES[user_id] = {
+        'msg_id': call.message.message_id,
+        'entity': teach,
+        'is_teacher': True,
+        'date_str': today.strftime("%Y-%m-%d"),
+        'is_home': False
+    }
     save_state()
     await call.answer()
 
@@ -1533,8 +1747,13 @@ async def handle_date_select(call: CallbackQuery):
     is_home = (not is_teacher and entity == main_group and date_str == now_samara().strftime("%Y-%m-%d"))
     text, markup = await render_schedule(target_date, entity, is_teacher, user_id=user_id, is_home=is_home)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
-    ACTIVE_MESSAGES[user_id] = {'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher,
-                                'date_str': date_str, 'is_home': is_home}
+    ACTIVE_MESSAGES[user_id] = {
+        'msg_id': call.message.message_id,
+        'entity': entity,
+        'is_teacher': is_teacher,
+        'date_str': date_str,
+        'is_home': is_home
+    }
     save_state()
     await call.answer()
 
@@ -1545,8 +1764,13 @@ async def handle_actual_date(call: CallbackQuery):
     actual_date = await get_actual_start_date(main_group, False)
     text, markup = await render_schedule(actual_date, main_group, False, user_id=user_id, is_home=True)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
-    ACTIVE_MESSAGES[user_id] = {'msg_id': call.message.message_id, 'entity': main_group, 'is_teacher': False,
-                                'date_str': actual_date.strftime("%Y-%m-%d"), 'is_home': True}
+    ACTIVE_MESSAGES[user_id] = {
+        'msg_id': call.message.message_id,
+        'entity': main_group,
+        'is_teacher': False,
+        'date_str': actual_date.strftime("%Y-%m-%d"),
+        'is_home': True
+    }
     save_state()
     await call.answer()
 
@@ -1586,15 +1810,18 @@ async def handle_refresh(call: CallbackQuery):
         wait_mins = int((300 - (time.time() - LAST_GLOBAL_UPDATE)) / 60) + 1
         text = f"<b>Подтверждение</b>\n\nКэш обновлялся недавно (осталось ждать {wait_mins} мин.).\nТочно обновить данные с сайта?"
         kb = InlineKeyboardBuilder()
-        kb.row(types.InlineKeyboardButton(text="Да, обновить", callback_data=f"confirm:{entity_encoded}"),
-               types.InlineKeyboardButton(text="Отмена", callback_data=f"cancel:{entity_encoded}"))
+        kb.row(
+            types.InlineKeyboardButton(text="Да, обновить", callback_data=f"confirm:{entity_encoded}"),
+            types.InlineKeyboardButton(text="Отмена", callback_data=f"cancel:{entity_encoded}")
+        )
         await call.message.edit_text(text, reply_markup=kb.as_markup(), parse_mode="HTML")
         await call.answer()
         return
     await call.answer("Запускаю глобальное обновление...")
     await update_cache(notify=False, user_id=call.from_user.id)
     LAST_GLOBAL_UPDATE = time.time()
-    if ACTIVE_MESSAGES: await refresh_active_messages()
+    if ACTIVE_MESSAGES:
+        await refresh_active_messages()
 
 @dp.callback_query(F.data.startswith("confirm:"))
 async def handle_confirm_refresh(call: CallbackQuery):
@@ -1602,7 +1829,8 @@ async def handle_confirm_refresh(call: CallbackQuery):
     await call.answer("Обновляю данные...")
     await update_cache(notify=False, user_id=call.from_user.id)
     LAST_GLOBAL_UPDATE = time.time()
-    if ACTIVE_MESSAGES: await refresh_active_messages()
+    if ACTIVE_MESSAGES:
+        await refresh_active_messages()
 
 @dp.callback_query(F.data.startswith("refresh_day:"))
 async def handle_refresh_day(call: CallbackQuery):
@@ -1619,8 +1847,10 @@ async def handle_refresh_day(call: CallbackQuery):
         wait_mins = int((300 - (time.time() - LAST_GLOBAL_UPDATE)) / 60) + 1
         text = f"<b>Подтверждение</b>\n\nКэш обновлялся недавно (осталось ждать {wait_mins} мин.).\nТочно обновить данные с сайта?"
         kb = InlineKeyboardBuilder()
-        kb.row(types.InlineKeyboardButton(text="Да, обновить", callback_data=f"confirm_day:{date_str}:{entity_encoded}"),
-               types.InlineKeyboardButton(text="Отмена", callback_data=f"cancel:{date_str}:{entity_encoded}"))
+        kb.row(
+            types.InlineKeyboardButton(text="Да, обновить", callback_data=f"confirm_day:{date_str}:{entity_encoded}"),
+            types.InlineKeyboardButton(text="Отмена", callback_data=f"cancel:{date_str}:{entity_encoded}")
+        )
         await call.message.edit_text(text, reply_markup=kb.as_markup(), parse_mode="HTML")
         await call.answer()
         return
@@ -1633,8 +1863,13 @@ async def handle_refresh_day(call: CallbackQuery):
     is_home = (not is_teacher and entity == main_group and date_str == now_samara().strftime("%Y-%m-%d"))
     text, markup = await render_schedule(target_date, entity, is_teacher, user_id=user_id, is_home=is_home)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
-    ACTIVE_MESSAGES[user_id] = {'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher,
-                                'date_str': date_str, 'is_home': is_home}
+    ACTIVE_MESSAGES[user_id] = {
+        'msg_id': call.message.message_id,
+        'entity': entity,
+        'is_teacher': is_teacher,
+        'date_str': date_str,
+        'is_home': is_home
+    }
     save_state()
 
 @dp.callback_query(F.data.startswith("confirm_day:"))
@@ -1654,8 +1889,13 @@ async def handle_confirm_day(call: CallbackQuery):
     is_home = (not is_teacher and entity == main_group and date_str == now_samara().strftime("%Y-%m-%d"))
     text, markup = await render_schedule(target_date, entity, is_teacher, user_id=user_id, is_home=is_home)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
-    ACTIVE_MESSAGES[user_id] = {'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher,
-                                'date_str': date_str, 'is_home': is_home}
+    ACTIVE_MESSAGES[user_id] = {
+        'msg_id': call.message.message_id,
+        'entity': entity,
+        'is_teacher': is_teacher,
+        'date_str': date_str,
+        'is_home': is_home
+    }
     save_state()
 
 @dp.callback_query(F.data.startswith("cancel:"))
@@ -1720,8 +1960,13 @@ async def handle_back_settings(call: CallbackQuery):
     is_home = (not is_teacher and entity == main_group)
     text, markup = await render_schedule(today, entity, is_teacher, user_id=user_id, is_home=is_home)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
-    ACTIVE_MESSAGES[user_id] = {'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher,
-                                'date_str': today.strftime("%Y-%m-%d"), 'is_home': is_home}
+    ACTIVE_MESSAGES[user_id] = {
+        'msg_id': call.message.message_id,
+        'entity': entity,
+        'is_teacher': is_teacher,
+        'date_str': today.strftime("%Y-%m-%d"),
+        'is_home': is_home
+    }
     save_state()
     await call.answer()
 
@@ -1732,7 +1977,6 @@ async def handle_toggle_notif(call: CallbackQuery):
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     await call.answer("Уведомления теперь в настройках")
 
-# --- ОСТАВШИЕСЯ ПАРЫ ---
 PERIOD_NAMES = {"s1": "1 семестр", "s2": "2 семестр"}
 
 @dp.callback_query(F.data.startswith("rem_menu:"))
@@ -1990,7 +2234,6 @@ async def handle_rem_subj(call: CallbackQuery):
 @dp.callback_query(F.data.startswith("rem_date:"))
 async def handle_rem_date(call: CallbackQuery):
     _, group, period, idx_str, date_str = call.data.split(":", 4)
-    idx = int(idx_str)
     rofl = get_user_rofl_mode(call.from_user.id)
     target_date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
 
