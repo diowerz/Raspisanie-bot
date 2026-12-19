@@ -892,7 +892,6 @@ def _fetch_ics_dates_map(group: str, period: str):
     return result
 
 def _compute_from_ics(events):
-    """Считает ahead и last_passed по ICS-событиям с учётом времени."""
     now_dt = now_samara()
     ahead = 0
     last_passed_dt = None
@@ -1797,6 +1796,7 @@ async def handle_rem_show(call: CallbackQuery):
         lines.append("Пока пусто")
     else:
         chunk = []
+        chunk_subjects = []
         for idx, item in enumerate(data):
             subj = item['subject']
             subgrp = item.get('subgroup') or ''
@@ -1829,33 +1829,38 @@ async def handle_rem_show(call: CallbackQuery):
             elif passed_p is not None:
                 item_lines.append(f"<code>{passed_p} пар</code>")
 
-            status_parts = []
             if plan_status == 'done':
                 st = "план выполнен"
-                status_parts.append(f"<i>{rofl_replace(st) if rofl else st}</i>")
+                item_lines.append(f"<i>{rofl_replace(st) if rofl else st}</i>")
             elif plan_status == 'future':
                 st = "план набран с будущими парами"
-                status_parts.append(f"<i>{rofl_replace(st) if rofl else st}</i>")
+                item_lines.append(f"<i>{rofl_replace(st) if rofl else st}</i>")
             elif left_h is not None and left_p is not None:
                 lh_txt = rofl_replace("осталось") if rofl else "осталось"
-                status_parts.append(f"{lh_txt} <b>{left_h} ч · {left_p} пар</b>")
+                item_lines.append(f"{lh_txt}: <b>{left_h} ч · {left_p} пар</b>")
             elif left_p is not None:
                 lh_txt = rofl_replace("осталось") if rofl else "осталось"
-                status_parts.append(f"{lh_txt} <b>{left_p} пар</b>")
+                item_lines.append(f"{lh_txt}: <b>{left_p} пар</b>")
 
             last_lbl = rofl_replace("последняя") if rofl else "последняя"
             ahead_lbl = rofl_replace("впереди") if rofl else "впереди"
             ahead_str = "—" if ahead is None else str(ahead)
-            status_parts.append(f"{last_lbl}: <code>{last_p}</code>")
-            status_parts.append(f"{ahead_lbl}: <code>{ahead_str}</code>")
-            item_lines.append(" · ".join(status_parts))
+            item_lines.append(f"{last_lbl}: <code>{last_p}</code>")
+            item_lines.append(f"{ahead_lbl}: <code>{ahead_str}</code>")
+
             chunk.append("\n".join(item_lines).rstrip())
+            chunk_subjects.append(subj_display)
 
             if len(chunk) == 3:
-                lines.append("<blockquote expandable>" + "\n\n".join(chunk) + "</blockquote>")
+                header_line = ", ".join(chunk_subjects)
+                block = "<b>" + header_line + "</b>\n\n" + "\n\n".join(chunk)
+                lines.append("<blockquote expandable>" + block + "</blockquote>")
                 chunk = []
+                chunk_subjects = []
         if chunk:
-            lines.append("<blockquote expandable>" + "\n\n".join(chunk) + "</blockquote>")
+            header_line = ", ".join(chunk_subjects)
+            block = "<b>" + header_line + "</b>\n\n" + "\n\n".join(chunk)
+            lines.append("<blockquote expandable>" + block + "</blockquote>")
 
         btns = []
         for idx, item in enumerate(data):
@@ -1924,21 +1929,19 @@ async def handle_rem_subj(call: CallbackQuery):
         combo_parts.append(f"{passed_h} ч")
         lines.append(f"<code>{' · '.join(combo_parts)}</code>")
 
-    status_parts = []
     if plan_status == 'done':
         st = "план выполнен"
-        status_parts.append(f"<i>{rofl_replace(st) if rofl else st}</i>")
+        lines.append(f"<i>{rofl_replace(st) if rofl else st}</i>")
     elif plan_status == 'future':
         st = "план набран с будущими парами"
-        status_parts.append(f"<i>{rofl_replace(st) if rofl else st}</i>")
+        lines.append(f"<i>{rofl_replace(st) if rofl else st}</i>")
     elif left_h is not None and left_p is not None:
-        status_parts.append(f"{rofl_replace('осталось') if rofl else 'осталось'} <b>{left_h} ч · {left_p} пар</b>")
+        lines.append(f"{rofl_replace('осталось') if rofl else 'осталось'}: <b>{left_h} ч · {left_p} пар</b>")
     elif left_p is not None:
-        status_parts.append(f"{rofl_replace('осталось') if rofl else 'осталось'} <b>{left_p} пар</b>")
+        lines.append(f"{rofl_replace('осталось') if rofl else 'осталось'}: <b>{left_p} пар</b>")
 
-    status_parts.append(f"{rofl_replace('последняя') if rofl else 'последняя'}: <code>{last_p}</code>")
-    status_parts.append(f"{rofl_replace('впереди') if rofl else 'впереди'}: <code>{'—' if ahead is None else ahead}</code>")
-    lines.append(" · ".join(status_parts))
+    lines.append(f"{rofl_replace('последняя') if rofl else 'последняя'}: <code>{last_p}</code>")
+    lines.append(f"{rofl_replace('впереди') if rofl else 'впереди'}: <code>{'—' if ahead is None else ahead}</code>")
     lines.append("")
 
     dates = item.get('dates') or []
