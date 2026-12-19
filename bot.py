@@ -509,7 +509,8 @@ def _parse_month_days_from_text(text, acad_start_year):
 def _parse_hours_block(txt):
     low = txt.lower()
     passed_pairs = passed_hours = plan_hours = None
-    m_prog = re.search(r'(\d+)\s*пар\s*·\s*(\d+)\s*ч(?:\s*из\s*(\d+))?', txt)
+    # Разрешаем перенос строки/любой разделитель между 'пар' и 'ч'
+    m_prog = re.search(r'(\d+)\s*пар[\s·•\-–—\n]*(\d+)\s*ч(?:\s*из\s*(\d+))?', txt, re.I)
     if m_prog:
         passed_pairs = int(m_prog.group(1))
         passed_hours = int(m_prog.group(2))
@@ -517,7 +518,7 @@ def _parse_hours_block(txt):
             plan_hours = int(m_prog.group(3))
 
     left_hours = left_pairs = None
-    m_left = re.search(r'осталось\s*(\d+)\s*ч(?:\s*·\s*(\d+)\s*пар)?', txt, re.I)
+    m_left = re.search(r'осталось\s*(\d+)\s*ч(?:\s*[\s·•\-–—\n]*(\d+)\s*пар)?', txt, re.I)
     if m_left:
         left_hours = int(m_left.group(1))
         if m_left.group(2):
@@ -544,10 +545,9 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
     for tr in soup.find_all("tr"):
         txt = tr.get_text("\n", strip=True)
         if "Итого" in txt and ("пар" in txt or "ч" in txt):
-            tds = tr.find_all("td")
-            for td in tds:
+            for td in tr.find_all("td"):
                 t_d = td.get_text(" ", strip=True)
-                mp = re.search(r'(\d+)\s*пар\s*·\s*(\d+)\s*ч(?:\s*из\s*(\d+))?', t_d)
+                mp = re.search(r'(\d+)\s*пар[\s·•\-–—\n]*(\d+)\s*ч(?:\s*из\s*(\d+))?', t_d, re.I)
                 if mp:
                     totals['passed_pairs'] = int(mp.group(1))
                     totals['passed_hours'] = int(mp.group(2))
@@ -561,31 +561,62 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
             continue
 
         tds = tr.find_all("td", recursive=False)
-        if len(tds) < 4:
+        if not tds:
+            tds = tr.find_all("td")
+        if len(tds) < 2:
             continue
 
-        group_txt = tds[0].get_text(" ", strip=True)
-        subj_txt = tds[1].get_text(" ", strip=True) if len(tds) >= 5 else tds[0].get_text(" ", strip=True)
-        hours_txt = tds[2].get_text("\n", strip=True) if len(tds) >= 5 else tds[1].get_text("\n", strip=True)
-        if len(tds) >= 5:
-            ahead_txt = tds[3].get_text(" ", strip=True)
-            last_txt = tds[4].get_text(" ", strip=True)
-        else:
-            ahead_txt = tds[2].get_text(" ", strip=True)
-            last_txt = tds[3].get_text(" ", strip=True)
-            subj_txt = tds[0].get_text(" ", strip=True)
-            hours_txt = tds[1].get_text("\n", strip=True)
+        # Находим индекс ячейки с Часы предмета
+        hours_idx = None
+        for idx, td in enumerate(tds):
+            if "Часы предмета" in td.get_text(" ", strip=True):
+                hours_idx = idx
+                break
+        if hours_idx is None:
+            continue
 
-        m_sub = re.search(r'п/гр\s*([\d,\s]+)', group_txt, re.I)
-        if m_sub:
-            sub_norm = re.sub(r'\s+', ' ', m_sub.group(1)).strip()
-            subgroup = f"п/гр {sub_norm}"
-        else:
-            subgroup = ""
+        hours_txt = tds[hours_idx].get_text("\n", strip=True)
 
-        subject_clean = re.sub(r'\(?\s*п/гр[^)]*\)?', '', subj_txt).strip()
+        # Предмет и подгруппа — берём ячейки слева от hours_idx
+        subgroup = ""
+        subject_raw = ""
+        for idx in range(hours_idx - 1, -1, -1):
+            cell_txt = tds[idx].get_text(" ", strip=True)
+            if not cell_txt: continue
+            m_sub = re.search(r'п/гр\s*([\d,\s]+)', cell_txt, re.I)
+            if m_sub:
+                sub_val = re.sub(r'\s+', ' ', m_sub.group(1).strip())
+                if sub_val and f"п/гр {sub_val}" not in subgroup:
+                    subgroup = (subgroup + ", " if subgroup else "") + f"п/гр {sub_val}"
+                # Убираем подгруппу из названия
+                cleaned = re.sub(r'\(?\s*п/гр[^)]*\)?', '', cell_txt).strip()
+                if cleaned and not re.fullmatch(r'[А-ЯA-Zа-яa-z]{1,4}-\d{2}-\d', cleaned):
+                    subject_raw = cleaned
+                    break
+                continue
+            if re.fullmatch(r'[А-ЯA-Zа-яa-z]{1,4}-\d{2}-\d', cell_txt):
+                continue
+            if cell_txt.lower() in ("группа", "предмет", "пары", "события"):
+                continue
+            subject_raw = cell_txt
+            break
+
+        subject_clean = re.sub(r'\(?\s*п/гр[^)]*\)?', '', subject_raw).strip()
+        if not subject_clean:
+            continue
 
         passed_pairs, passed_hours, plan_hours, left_hours, left_pairs, plan_status = _parse_hours_block(hours_txt)
+
+        # Ячейки справа от hours_idx: впереди, последняя
+        ahead_txt = ""
+        last_txt = ""
+        right_cells = [td.get_text(" ", strip=True) for td in tds[hours_idx + 1:]]
+        for rc in right_cells:
+            if not rc: continue
+            if re.fullmatch(r'\d{2}\.\d{2}', rc) and not last_txt:
+                last_txt = rc
+            elif (rc in ("—", "-", "–") or re.fullmatch(r'\d+', rc)) and not ahead_txt:
+                ahead_txt = rc
 
         if ahead_txt in ("—", "-", "–", ""):
             ahead_pairs = None
@@ -630,7 +661,9 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
                 base['passed_pairs'] = passed_pairs
                 base['passed_hours'] = passed_hours
             if ahead_pairs is not None:
-                base['ahead_pairs'] = (base.get('ahead_pairs') or 0) + ahead_pairs
+                base['ahead_pairs'] = ahead_pairs
+            if last_passed and last_passed != "—":
+                base['last_passed'] = last_passed
             base['dates_pairs'].update(dates_pairs)
         else:
             stats[key] = item
@@ -722,20 +755,20 @@ def _fetch_plan_stats_html(group: str, period: str):
         urls = [
             f"{BASE_URL}/rasp/?m=group&sel={quote(group)}&v=subjects&p=s1",
             f"{BASE_URL}/rasp/?sel={quote(group)}&v=subjects&p=s1",
-            f"{BASE_URL}/rasp/?m=group&sel={quote(group)}&v=subjects",
         ]
     elif period == "s2":
+        # Строго p=s2, без фолбэка на дефолтный 1 семестр
         urls = [
             f"{BASE_URL}/rasp/?m=group&sel={quote(group)}&v=subjects&p=s2",
             f"{BASE_URL}/rasp/?sel={quote(group)}&v=subjects&p=s2",
-            f"{BASE_URL}/rasp/?m=group&sel={quote(group)}&v=subjects",
+            f"{BASE_URL}/rasp/?m=group&sel={quote(group)}&v=subjects&p=s2&from={acad_start_year+1}-02-01&to={acad_start_year+1}-07-31",
         ]
     else:
         urls = [
-            f"{BASE_URL}/rasp/?m=group&sel={quote(group)}&v=subjects&p=year",
+            f"{BASE_URL}/rasp/?m=group&sel={quote(group)}&v=subjects&from={acad_start_year}-09-01&to={acad_start_year+1}-07-07",
             f"{BASE_URL}/rasp/?m=group&sel={quote(group)}&v=subjects&from={acad_start_year}-09-01&to={acad_start_year+1}-07-31",
-            f"{BASE_URL}/rasp/?m=group&sel={quote(group)}&v=subjects",
-            f"{BASE_URL}/rasp/?sel={quote(group)}&v=subjects",
+            f"{BASE_URL}/rasp/?m=group&sel={quote(group)}&v=subjects&p=year",
+            f"{BASE_URL}/rasp/?m=group&sel={quote(group)}&v=subjects&p=all",
         ]
 
     html = None
@@ -743,14 +776,21 @@ def _fetch_plan_stats_html(group: str, period: str):
         try:
             r = requests.get(url, headers=HEADERS, timeout=20, proxies=PROXIES, verify=False)
             r.encoding = "utf-8"
-            if r.status_code == 200 and "Часы предмета" in r.text:
-                html = r.text
-                break
+            if r.status_code == 200:
+                low = r.text.lower()
+                if "пока пусто" in low or "нет данных" in low:
+                    if period == "s2":
+                        return {}, {}
+                    continue
+                if "часы предмета" in low:
+                    html = r.text
+                    break
         except Exception as e:
             logging.error(f"HTML stats fetch error: {e}")
 
     if not html:
         if period == "year":
+            # Если годовой URL не сработал — аккуратно собираем из s1 + s2 (строго)
             s1_stats, s1_totals = _fetch_plan_stats_html(group, "s1")
             s2_stats, s2_totals = _fetch_plan_stats_html(group, "s2")
             merged = {}
@@ -769,8 +809,9 @@ def _fetch_plan_stats_html(group: str, period: str):
                                 else:
                                     base[field] += val
                         base['dates_pairs'].update(v.get('dates_pairs') or {})
-                        if v.get('last_passed') and (not base.get('last_passed') or v['last_passed'] > base['last_passed']):
-                            base['last_passed'] = v['last_passed']
+                        if v.get('last_passed') and v['last_passed'] != "—":
+                            if not base.get('last_passed') or base['last_passed'] == "—":
+                                base['last_passed'] = v['last_passed']
             totals = {
                 'passed_pairs': sum(v.get('passed_pairs') or 0 for v in merged.values()),
                 'passed_hours': sum(v.get('passed_hours') or 0 for v in merged.values()),
@@ -847,60 +888,70 @@ def fetch_subject_stats_sync(group: str, period: str = "s1"):
             subgroup = h.get('subgroup') or ''
             dates_pairs = h.get('dates_pairs') or {}
             dates_set = set(dates_pairs.keys())
+
+            passed_pairs = h.get('passed_pairs')
+            passed_hours = h.get('passed_hours')
+            plan_hours = h.get('plan_hours')
+            left_hours = h.get('left_hours')
+            left_pairs = h.get('left_pairs')
+            ahead_pairs = h.get('ahead_pairs')
+            last_passed = h.get('last_passed') or '—'
+            plan_status = h.get('plan_status')
+
+            if i:
+                for d in i['counts'].keys():
+                    if d not in dates_pairs:
+                        dates_pairs[d] = ""
+                dates_set |= set(i['counts'].keys())
+
+            # Если сайт отдал пустые числа (например, годовой вид), добираем даты из ICS, но НЕ пересчитываем ahead/last
+            if passed_pairs is None and i:
+                past_dates = [d for d in dates_set if d < today]
+                passed_pairs = sum(i['counts'].get(d, 1) for d in past_dates)
+                passed_hours = passed_pairs * 2
+            if plan_hours is None and i and period != "year":
+                plan_hours = len(dates_set) * 2
+            if left_hours is None and plan_hours is not None and passed_hours is not None:
+                left_hours = max(0, plan_hours - passed_hours)
+                left_pairs = left_hours // 2
+            if not plan_status and plan_hours and passed_hours is not None:
+                if passed_hours >= plan_hours:
+                    plan_status = 'done'
+                elif ahead_pairs and left_pairs and ahead_pairs == left_pairs:
+                    plan_status = 'future'
+                else:
+                    plan_status = 'left'
         else:
+            # Предмет только в ICS
             subject = i['subject']
             subgroup = ''
             dates_pairs = {}
-            dates_set = set()
-
-        if i:
             ics_counts = i['counts']
-            for d in ics_counts.keys():
-                if d not in dates_pairs:
-                    dates_pairs[d] = ""
-            dates_set |= set(ics_counts.keys())
+            for d, cnt in ics_counts.items():
+                dates_pairs[d] = ""
+            dates_set = set(ics_counts.keys())
+            passed_pairs = passed_hours = plan_hours = left_hours = left_pairs = None
+            ahead_pairs = None
+            last_passed = '—'
+            plan_status = None
 
         dates_sorted = sorted(dates_set)
 
-        passed_pairs = h.get('passed_pairs') if h else None
-        passed_hours = h.get('passed_hours') if h else None
-        plan_hours = h.get('plan_hours') if h else None
-        left_hours = h.get('left_hours') if h else None
-        left_pairs = h.get('left_pairs') if h else None
-
-        if passed_pairs is None:
+        if not h:
             past_dates = [d for d in dates_sorted if d < today]
-            passed_pairs = len(past_dates)
+            passed_pairs = sum(ics_counts.get(d, 1) for d in past_dates)
             passed_hours = passed_pairs * 2
-        if plan_hours is None:
-            plan_hours = len(dates_sorted) * 2
-        if left_hours is None and plan_hours is not None and passed_hours is not None:
-            left_hours = max(0, plan_hours - passed_hours)
-            left_pairs = left_hours // 2
-
-        plan_pairs = plan_hours // 2 if plan_hours else None
-
-        ahead_pairs = h.get('ahead_pairs') if h else None
-        if ahead_pairs is None and (not h or h.get('ahead_pairs') is None):
-            future_dates = [d for d in dates_sorted if d >= today]
-            ahead_pairs = len(future_dates) if future_dates else None
-
-        last_passed = h.get('last_passed') if h else None
-        if not last_passed:
-            past_dates = [d for d in dates_sorted if d < today]
+            total_pairs = sum(ics_counts.get(d, 1) for d in dates_sorted)
+            if period != "year":
+                plan_hours = total_pairs * 2
+                left_hours = max(0, plan_hours - passed_hours)
+                left_pairs = left_hours // 2
             if past_dates:
                 last_passed = max(past_dates).strftime('%d.%m')
             else:
                 last_passed = '—'
 
-        plan_status = h.get('plan_status') if h else None
-        if not plan_status and plan_hours and passed_hours is not None:
-            if passed_hours >= plan_hours:
-                plan_status = 'done'
-            elif ahead_pairs and left_pairs and ahead_pairs == left_pairs:
-                plan_status = 'future'
-            else:
-                plan_status = 'left'
+        plan_pairs = plan_hours // 2 if plan_hours else None
 
         items.append({
             'subject': subject,
@@ -1249,7 +1300,10 @@ async def render_more_menu(user_id, entity_encoded):
     kb.row(types.InlineKeyboardButton(text=B("Все группы"), callback_data=f"list_grp:{entity_encoded}"))
     kb.row(types.InlineKeyboardButton(text=B("Все преподаватели"), callback_data=f"list_teach:{entity_encoded}"))
     kb.row(types.InlineKeyboardButton(text=B("Оставшиеся пары"), callback_data=f"rem_menu:{entity_encoded}"))
-    kb.row(types.InlineKeyboardButton(text=B("Назад"), callback_data=f"home"))
+    kb.row(
+        types.InlineKeyboardButton(text=B("Назад"), callback_data=f"home"),
+        types.InlineKeyboardButton(text=B("Главное меню"), callback_data="home")
+    )
     text = f"<b>{B('Прочее')}</b>\n\n{B('Выберите действие:')}"
     return text, kb.as_markup()
 
@@ -1660,14 +1714,17 @@ async def handle_rem_show(call: CallbackQuery):
     period_title = rofl_replace(period_name) if rofl else period_name
     lines = [f"<b>{title}</b>", f"<i>{group} · {period_title}</i>", ""]
 
-    if totals:
+    if totals and (totals.get('passed_pairs') or totals.get('plan_hours') or totals.get('ahead_pairs')):
         tp = totals.get('passed_pairs')
         th = totals.get('passed_hours')
         ph = totals.get('plan_hours')
         ah = totals.get('ahead_pairs')
-        if tp is not None and th is not None and ph is not None:
+        if tp is not None and th is not None:
             itogo = rofl_replace("Итого") if rofl else "Итого"
-            tot_line = f"<code>{itogo}: {tp} пар · {th} ч из {ph} ч</code>"
+            if ph:
+                tot_line = f"<code>{itogo}: {tp} пар · {th} ч из {ph} ч</code>"
+            else:
+                tot_line = f"<code>{itogo}: {tp} пар · {th} ч</code>"
             if ah is not None:
                 aw_lbl = rofl_replace("впереди") if rofl else "впереди"
                 tot_line += f" · {aw_lbl}: <b>{ah}</b>"
@@ -1676,7 +1733,7 @@ async def handle_rem_show(call: CallbackQuery):
 
     kb = InlineKeyboardBuilder()
     if not data:
-        lines.append("Пока пусто" if period == "s2" else "Нет данных или не удалось распарсить.")
+        lines.append("Пока пусто")
     else:
         chunk = []
         for idx, item in enumerate(data):
@@ -1702,6 +1759,12 @@ async def handle_rem_show(call: CallbackQuery):
                     combo_parts.append(f"{passed_p}/{plan_p} пар")
                 combo_parts.append(f"{passed_h}/{plan_h} ч")
                 item_lines.append(f"<code>{' · '.join(combo_parts)}</code> {bar}")
+            elif passed_h is not None:
+                combo_parts = []
+                if passed_p is not None:
+                    combo_parts.append(f"{passed_p} пар")
+                combo_parts.append(f"{passed_h} ч")
+                item_lines.append(f"<code>{' · '.join(combo_parts)}</code>")
             elif passed_p is not None:
                 item_lines.append(f"<code>{passed_p} пар</code>")
 
@@ -1725,14 +1788,13 @@ async def handle_rem_show(call: CallbackQuery):
             status_parts.append(f"{last_lbl}: <code>{last_p}</code>")
             status_parts.append(f"{ahead_lbl}: <code>{ahead_str}</code>")
             item_lines.append(" · ".join(status_parts))
-            item_lines.append("")
             chunk.append("\n".join(item_lines).rstrip())
 
             if len(chunk) == 3:
-                lines.append("<blockquote expandable>" + "\n".join(chunk) + "</blockquote>")
+                lines.append("<blockquote expandable>" + "\n\n".join(chunk) + "</blockquote>")
                 chunk = []
         if chunk:
-            lines.append("<blockquote expandable>" + "\n".join(chunk) + "</blockquote>")
+            lines.append("<blockquote expandable>" + "\n\n".join(chunk) + "</blockquote>")
 
         btns = []
         for idx, item in enumerate(data):
@@ -1794,6 +1856,12 @@ async def handle_rem_subj(call: CallbackQuery):
             combo_parts.append(f"{passed_p}/{plan_p} пар")
         combo_parts.append(f"{passed_h}/{plan_h} ч")
         lines.append(f"<code>{' · '.join(combo_parts)}</code> {bar}")
+    elif passed_h is not None:
+        combo_parts = []
+        if passed_p is not None:
+            combo_parts.append(f"{passed_p} пар")
+        combo_parts.append(f"{passed_h} ч")
+        lines.append(f"<code>{' · '.join(combo_parts)}</code>")
 
     status_parts = []
     if plan_status == 'done':
