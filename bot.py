@@ -22,15 +22,17 @@ import recurring_ical_events
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
+# --- НАСТРОЙКИ ---
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 if not BOT_TOKEN:
     raise ValueError("Переменная BOT_TOKEN не задана!")
 
+BOT_USERNAME = os.environ.get("BOT_USERNAME", "raspisanie_app")
 BASE_URL = "https://www.pilot-ipek.ru"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
 }
-PROXY_URL = "socks5h://gzvzPo:ewKq1V@95.181.157.71:8000"
+PROXY_URL = os.environ.get("PROXY_URL", "socks5h://gzvzPo:ewKq1V@95.181.157.71:8000")
 PROXIES = {"http": PROXY_URL, "https": PROXY_URL} if PROXY_URL else None
 
 GROUPS = ["И-26-1", "С-26-1", "И-26-3", "М-26-1", "О-26-1", "Ю-26-2"]
@@ -66,7 +68,6 @@ LAST_GLOBAL_UPDATE = 0
 IS_UPDATING = False
 UPDATE_LOCK = asyncio.Lock()
 USER_SETTINGS = {}
-
 REM_CACHE = {}
 REM_CACHE_TTL = 300
 ICS_MAP_CACHE = {}
@@ -196,75 +197,75 @@ def save_schedule_cache():
         logging.error(f"Ошибка сохранения кэша: {e}")
 
 ROFL_REPLACEMENTS = {
-    "ОСТАВШИЕСЯ ПАРЫ": "АСТАВШИИСЯ ПЯРЫ",
-    "Оставшиеся пары": "Аставшиися пяры",
-    "оставшиеся пары": "аставшиися пяры",
-    "Главное меню": "Главнае миню",
-    "Прочее": "Прачие",
-    "Выберите действие": "Выберити действее",
-    "учебный год": "учыбный год",
-    "1 семестр": "1 симестр",
-    "2 семестр": "2 симестр",
-    "семестр": "симестр",
-    "план выполнен": "план выпалнин",
-    "план набран с будущими парами": "план набран с будищими пярами",
-    "план набран с будущими": "план набран с будищими",
-    "последняя": "послидняя",
-    "впереди": "фпириди",
-    "осталось": "асталось",
-    "Итого": "Итога",
-    "Пока пусто": "Пока пуста",
-    "несколько пар в день — номера пар": "нискалька пяр ф динь — номера пяр",
-    "К списку предметов": "К списку приподов",
-    "Другая группа": "Другая група",
-    "Появилось новое расписание": "Паявилось новае расписане",
-    "Изменилось существующее расписание": "Изменилось сущиствующее расписане",
-    "Расписание на": "Расписане на",
-    "Занятий нет": "Зонятий нет",
-    "Преподаватель": "Приподаватель",
-    "Группа": "Група",
-    "Обновлено:": "Обновлино:",
-    "Обновить день": "Обновлить динь",
-    "Обновить": "Обновлить",
-    "Все преподаватели": "Вси приподы",
-    "Все группы": "Вси групи",
-    "Оставшиеся": "Аставшиися",
-    "Настройки": "Настройке",
-    "Уведомления": "Увидомления",
-    "Основная группа": "Аснавная група",
-    "Рофлрежим": "Рофларежым",
-    "К текущему": "К типерешнему",
-    "Пред. день": "Прид. динь",
-    "След. день": "Слид. динь",
-    "Выберите группу": "Выберити групу",
-    "Выберите преподавателя": "Выберити припода",
-    "Выберите дату": "Выберити дяту",
-    "Выбрать дату": "Вибрать дяту",
-    "Событие": "сабыте",
-    "Назад": "Нозад",
-    "пара": "пяра",
-    "пары": "пяры",
-    "пар": "пяр",
-    "день": "динь",
-    "января": "янворя",
-    "февраля": "фивраля",
-    "марта": "морта",
-    "апреля": "априля",
-    "мая": "моя",
-    "июня": "йуня",
-    "июля": "йуля",
-    "августа": "офгуста",
-    "сентября": "синтьабря",
-    "октября": "актября",
-    "ноября": "ноябня",
-    "декабря": "дикобря",
-    "понедельник": "понидельник",
-    "вторник": "фторник",
-    "среда": "срида",
-    "четверг": "читверг",
-    "пятница": "питница",
-    "суббота": "субота",
-    "воскресенье": "васкрисенье"
+    "ОСТАВШИЕСЯ ПАРЫ ": "АСТАВШИИСЯ ПЯРЫ ",
+    "Оставшиеся пары ": "Аставшиися пяры ",
+    "оставшиеся пары ": "аставшиися пяры ",
+    "Главное меню ": "Главнае миню ",
+    "Прочее ": "Прачие ",
+    "Выберите действие ": "Выберити действее ",
+    "учебный год ": "учыбный год ",
+    "1 семестр ": "1 симестр ",
+    "2 семестр ": "2 симестр ",
+    "семестр ": "симестр ",
+    "план выполнен ": "план выпалнин ",
+    "план набран с будущими парами ": "план набран с будищими пярами ",
+    "план набран с будущими ": "план набран с будищими ",
+    "последняя ": "послидняя ",
+    "впереди ": "фпириди ",
+    "осталось ": "асталось ",
+    "Итого ": "Итога ",
+    "Пока пусто ": "Пока пуста ",
+    "несколько пар в день — номера пар ": "нискалька пяр ф динь — номера пяр ",
+    "К списку предметов ": "К списку приподов ",
+    "Другая группа ": "Другая група ",
+    "Появилось новое расписание ": "Паявилось новае расписане ",
+    "Изменилось существующее расписание ": "Изменилось сущиствующее расписане ",
+    "Расписание на ": "Расписане на ",
+    "Занятий нет ": "Зонятий нет ",
+    "Преподаватель ": "Приподаватель ",
+    "Группа ": "Група ",
+    "Обновлено: ": "Обновлино: ",
+    "Обновить день ": "Обновлить динь ",
+    "Обновить ": "Обновлить ",
+    "Все преподаватели ": "Вси приподы ",
+    "Все группы ": "Вси групи ",
+    "Оставшиеся ": "Аставшиися ",
+    "Настройки ": "Настройке ",
+    "Уведомления ": "Увидомления ",
+    "Основная группа ": "Аснавная група ",
+    "Рофлрежим ": "Рофларежым ",
+    "К текущему ": "К типерешнему ",
+    "Пред. день ": "Прид. динь ",
+    "След. день ": "Слид. динь ",
+    "Выберите группу ": "Выберити групу ",
+    "Выберите преподавателя ": "Выберити припода ",
+    "Выберите дату ": "Выберити дяту ",
+    "Выбрать дату ": "Вибрать дяту ",
+    "Событие ": "сабыте ",
+    "Назад ": "Нозад ",
+    "пара ": "пяра ",
+    "пары ": "пяры ",
+    "пар ": "пяр ",
+    "день ": "динь ",
+    "января ": "янворя ",
+    "февраля ": "фивраля ",
+    "марта ": "морта ",
+    "апреля ": "априля ",
+    "мая ": "моя ",
+    "июня ": "йуня ",
+    "июля ": "йуля ",
+    "августа ": "офгуста ",
+    "сентября ": "синтьабря ",
+    "октября ": "актября ",
+    "ноября ": "ноябня ",
+    "декабря ": "дикобря ",
+    "понедельник ": "понидельник ",
+    "вторник ": "фторник ",
+    "среда ": "срида ",
+    "четверг ": "читверг ",
+    "пятница ": "питница ",
+    "суббота ": "субота ",
+    "воскресенье ": "васкрисенье "
 }
 
 def rofl_replace(text: str) -> str:
@@ -372,7 +373,6 @@ def _fetch_ics_dates_map(group: str, period: str):
     else:
         start_dt = datetime(acad_start_year, 9, 1, tzinfo=SAMARA_TZ)
         end_dt = datetime(acad_start_year + 1, 7, 31, 23, 59, tzinfo=SAMARA_TZ)
-
     url = f"{BASE_URL}/rasp/cal/group/{quote(group)}.ics"
     try:
         r = requests.get(url, headers=HEADERS, timeout=20, proxies=PROXIES, verify=False)
@@ -384,7 +384,6 @@ def _fetch_ics_dates_map(group: str, period: str):
     except Exception as e:
         logging.error(f"ICS parse/expand error: {e}")
         return {}
-
     result = {}
     for ev in expanded:
         summary = str(ev.get('SUMMARY', '')).strip()
@@ -413,12 +412,18 @@ def _fetch_ics_dates_map(group: str, period: str):
                 end = datetime.combine(end, datetime.min.time(), tzinfo=SAMARA_TZ)
         else:
             end = start + timedelta(hours=1, minutes=30)
-        d = start.date()
         key = _normalize_subject(base)
         if key not in result:
-            result[key] = {'subject': base, 'counts': {}, 'events': []}
+            result[key] = {'subject': base, 'counts': {}, 'events': [], 'seen': set()}
+        slot_key = (start.replace(second=0, microsecond=0), end.replace(second=0, microsecond=0))
+        if slot_key in result[key]['seen']:
+            continue
+        result[key]['seen'].add(slot_key)
+        d = start.date()
         result[key]['counts'][d] = result[key]['counts'].get(d, 0) + 1
         result[key]['events'].append((start, end))
+    for k in list(result.keys()):
+        result[k].pop('seen', None)
     return result
 
 def _get_ics_map_cached_sync(group, period):
@@ -441,7 +446,6 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
     except Exception as e:
         logging.error(f"Network error: {e}")
         return None
-
     soup = BeautifulSoup(r.text, "html.parser")
     container = None
     if is_teacher:
@@ -454,7 +458,6 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
             if target_group in _normalize_group(c.get("data-n", "")):
                 container = c
                 break
-
     raw_lessons = []
     if container is not None:
         for slot in container.find_all("div", class_="slot"):
@@ -476,7 +479,6 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
                 raw_text = re.sub(r'(\d{1,2}:\d{2})\s*\n\s*[-–—−]?\s*\n\s*(\d{1,2}:\d{2})', r'\1-\2', raw_text)
                 lines = [line.strip() for line in raw_text.split("\n") if line.strip()]
                 c_subj = c_teach = c_cab = c_start = c_end = c_group = c_note = None
-
                 def flush():
                     nonlocal c_subj, c_teach, c_cab, c_start, c_end, c_group, c_note
                     if c_subj:
@@ -490,7 +492,6 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
                             "note": c_note
                         })
                     c_subj = c_teach = c_cab = c_start = c_end = c_group = c_note = None
-
                 for line in lines:
                     tm = re.search(r'(\d{1,2}:\d{2})\s*[-–—−]\s*(\d{1,2}:\d{2})', line)
                     if tm:
@@ -537,7 +538,6 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
                                 else:
                                     c_note = line
                 flush()
-
             if len(slot_items) > 0:
                 for item in slot_items:
                     item["pair_num"] = base_pair_num
@@ -548,7 +548,6 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
                     if item["start"] == item["end"]:
                         item["start"] = slot_start
                         item["end"] = slot_end
-
                     subj_low = (item.get("subject") or "").lower()
                     note_low = (item.get("note") or "").lower()
                     is_rv = ("разговоры о важном" in subj_low) or ("час общения" in subj_low)
@@ -562,7 +561,6 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
                         item["is_event"] = True
                     else:
                         item["is_event"] = False
-
                 for item in slot_items:
                     try:
                         st_time = datetime.strptime(item["start"], "%H:%M").time()
@@ -588,7 +586,6 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
                         "is_event": item.get("is_event", False),
                         "note": item.get("note")
                     })
-
     grouped = {}
     for les in raw_lessons:
         grouped.setdefault(les['pair_num'], []).append(les)
@@ -619,7 +616,6 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
                 les['display_num'] = str(base) if i == 0 else f"{base}.5" if i == 1 else f"{base}.75" if i == 2 else f"{base}.{i}"
             final.append(les)
     final.sort(key=lambda x: (x['pair_num'], x['start_time']))
-
     if not is_teacher:
         try:
             period = _period_for_date(d)
@@ -671,7 +667,6 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
             final.sort(key=lambda x: (x['pair_num'], x['start_time']))
         except Exception as e:
             logging.error(f"ICS merge error: {e}")
-
     return final
 
 def _compute_from_ics(events):
@@ -693,13 +688,16 @@ MONTH_MAP_RU = {
     'июль': 7, 'август': 8, 'сентябрь': 9, 'октябрь': 10, 'ноябрь': 11, 'декабрь': 12
 }
 MONTH_NAMES_NOM = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"]
+MONTH_GENITIVE_RU = {
+    'января': 1, 'февраля': 2, 'марта': 3, 'апреля': 4, 'мая': 5, 'июня': 6,
+    'июля': 7, 'августа': 8, 'сентября': 9, 'октября': 10, 'ноября': 11, 'декабря': 12
+}
 
 def _parse_month_days_from_text(text, acad_start_year):
     dates_pairs = {}
     current_month = None
     pending_day = None
     pending_pairs = ""
-
     def flush():
         nonlocal pending_day, pending_pairs
         if pending_day and current_month:
@@ -711,7 +709,6 @@ def _parse_month_days_from_text(text, acad_start_year):
                 pass
         pending_day = None
         pending_pairs = ""
-
     tokens = re.findall(r'[А-Яа-яЁё]+|\d+(?:[,.]\d+)*', text)
     for tok in tokens:
         low = tok.lower()
@@ -735,13 +732,12 @@ def _parse_month_days_from_text(text, acad_start_year):
 def _parse_hours_block(txt):
     low = txt.lower()
     passed_pairs = passed_hours = plan_hours = None
-    m_prog = re.search(r'(\d+)\s*пар[\s·•\-–—\n]*(\d+)\s*ч(?:\s*из\s*(\d+))?', txt, re.I)
+    m_prog = re.search(r'(\d+)\sпар[\s·•-–—\n](\d+)\sч(?:\sиз\s*(\d+))?', txt, re.I)
     if m_prog:
         passed_pairs = int(m_prog.group(1))
         passed_hours = int(m_prog.group(2))
         if m_prog.group(3):
             plan_hours = int(m_prog.group(3))
-
     left_hours = left_pairs = None
     m_left = re.search(r'осталось\s*(\d+)\s*ч(?:\s*[\s·•\-–—\n]*(\d+)\s*пар)?', txt, re.I)
     if m_left:
@@ -751,7 +747,6 @@ def _parse_hours_block(txt):
     elif "план выполнен" in low:
         left_hours = 0
         left_pairs = 0
-
     plan_status = None
     if "план выполнен" in low:
         plan_status = 'done'
@@ -759,14 +754,12 @@ def _parse_hours_block(txt):
         plan_status = 'future'
     elif left_hours is not None:
         plan_status = 'left'
-
     return passed_pairs, passed_hours, plan_hours, left_hours, left_pairs, plan_status
 
 def _parse_plan_table_html(html, group, period, acad_start_year):
     soup = BeautifulSoup(html, "html.parser")
     stats = {}
     totals = {}
-
     ahead_col_idx = None
     last_col_idx = None
     header_tr = soup.find("tr")
@@ -777,11 +770,9 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
                 ahead_col_idx = idx
             elif "последн" in h_txt:
                 last_col_idx = idx
-
     for tr in soup.find_all("tr"):
         txt = tr.get_text("\n", strip=True)
         tds = tr.find_all("td", recursive=False) or tr.find_all("td")
-
         if "Итого" in txt and ("пар" in txt or "ч" in txt):
             for idx, td in enumerate(tds):
                 t_d = td.get_text(" ", strip=True)
@@ -796,19 +787,15 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
                 elif ahead_col_idx is None and idx == len(tds) - 1 and re.fullmatch(r'\d+', t_d):
                     totals['ahead_pairs'] = int(t_d)
             continue
-
         if "Часы предмета" not in txt or len(tds) < 2:
             continue
-
         hours_idx = next(
             (idx for idx, td in enumerate(tds) if "Часы предмета" in td.get_text(" ", strip=True)),
             None,
         )
         if hours_idx is None:
             continue
-
         hours_txt = tds[hours_idx].get_text("\n", strip=True)
-
         subgroup = ""
         subject_raw = ""
         for idx in range(hours_idx - 1, -1, -1):
@@ -831,13 +818,10 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
                 continue
             subject_raw = cell_txt
             break
-
         subject_clean = re.sub(r'\(?\s*п/гр[^)]*\)?', '', subject_raw).strip()
         if not subject_clean:
             continue
-
         passed_pairs, passed_hours, plan_hours, left_hours, left_pairs, plan_status = _parse_hours_block(hours_txt)
-
         ahead_pairs = None
         last_txt = ""
         if ahead_col_idx is not None and ahead_col_idx < len(tds):
@@ -848,7 +832,6 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
             lt_raw = tds[last_col_idx].get_text(" ", strip=True)
             if re.fullmatch(r'\d{2}\.\d{2}', lt_raw):
                 last_txt = lt_raw
-
         if ahead_pairs is None or not last_txt:
             for td in tds[hours_idx + 1:]:
                 rc = td.get_text(" ", strip=True)
@@ -858,9 +841,7 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
                     last_txt = rc
                 elif ahead_pairs is None and re.fullmatch(r'\d+', rc):
                     ahead_pairs = int(rc)
-
         last_passed = last_txt if last_txt else "—"
-
         dates_pairs = {}
         next_tr = tr.find_next_sibling("tr")
         if next_tr and "Пары предмета" in next_tr.get_text():
@@ -869,7 +850,6 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
         elif "Пары предмета" in txt:
             part = txt.split("Пары предмета", 1)[1]
             dates_pairs = _parse_month_days_from_text(part, acad_start_year)
-
         key = _normalize_subject(subject_clean)
         item = {
             'subject': subject_clean,
@@ -902,7 +882,6 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
             base['dates_pairs'].update(dates_pairs)
         else:
             stats[key] = item
-
     if not stats:
         for tag in soup.find_all(True):
             txt = tag.get_text("\n", strip=True)
@@ -911,12 +890,10 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
             low = txt.lower()
             if not ("пар" in low and ("из" in low or "план" in low or "осталось" in low or "впереди" in low)):
                 continue
-
             lines = [l.strip() for l in txt.split("\n") if l.strip()]
             idx = next((i for i, l in enumerate(lines) if "Часы предмета" in l), -1)
             if idx < 0:
                 continue
-
             subgroup = ""
             for l in lines[:idx]:
                 m = re.search(r'п/гр\s*([\d,\s]+)', l, re.I)
@@ -924,7 +901,6 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
                     sub_val = re.sub(r'\s+', ' ', m.group(1).strip())
                     subgroup = "п/гр " + sub_val
                     break
-
             subject = None
             for l in reversed(lines[:idx]):
                 l_low = l.lower()
@@ -940,28 +916,22 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
                 break
             if not subject:
                 continue
-
             subject_clean = re.sub(r'\(?\s*п/гр[^)]*\)?', '', subject).strip()
             if not subject_clean:
                 continue
-
             passed_pairs, passed_hours, plan_hours, left_hours, left_pairs, plan_status = _parse_hours_block(txt)
-
             ahead_pairs = None
             m_ah = re.search(r'впереди\s*(\d+|—)', txt, re.I)
             if m_ah:
                 ahead_pairs = int(m_ah.group(1)) if m_ah.group(1).isdigit() else None
-
             last_passed = "—"
             m_last = re.search(r'последняя\s*(\d{2}\.\d{2}|—)', txt, re.I)
             if m_last:
                 last_passed = m_last.group(1)
-
             dates_pairs = {}
             if "Пары предмета" in txt:
                 part = txt.split("Пары предмета", 1)[1]
                 dates_pairs = _parse_month_days_from_text(part, acad_start_year)
-
             key = _normalize_subject(subject_clean)
             item = {
                 'subject': subject_clean,
@@ -979,7 +949,6 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
             }
             if key not in stats:
                 stats[key] = item
-
     if 'ahead_pairs' not in totals:
         totals['ahead_pairs'] = sum(v.get('ahead_pairs') or 0 for v in stats.values())
     if 'passed_pairs' not in totals:
@@ -993,7 +962,6 @@ def _parse_plan_table_html(html, group, period, acad_start_year):
 def _fetch_plan_stats_html(group: str, period: str):
     now = now_samara()
     acad_start_year = now.year if now.month >= 8 else now.year - 1
-
     if period == "s1":
         urls = [
             f"{BASE_URL}/rasp/?m=group&sel={quote(group)}&v=subjects&p=s1",
@@ -1012,7 +980,6 @@ def _fetch_plan_stats_html(group: str, period: str):
             f"{BASE_URL}/rasp/?m=group&sel={quote(group)}&v=subjects&p=year",
             f"{BASE_URL}/rasp/?m=group&sel={quote(group)}&v=subjects&p=all",
         ]
-
     html = None
     for url in urls:
         try:
@@ -1029,7 +996,6 @@ def _fetch_plan_stats_html(group: str, period: str):
                     break
         except Exception as e:
             logging.error(f"HTML stats fetch error: {e}")
-
     if not html:
         if period == "year":
             s1_stats, _ = _fetch_plan_stats_html(group, "s1")
@@ -1061,27 +1027,22 @@ def _fetch_plan_stats_html(group: str, period: str):
             }
             return merged, totals
         return {}, {}
-
     return _parse_plan_table_html(html, group, period, acad_start_year)
 
 def fetch_subject_stats_sync(group: str, period: str = "s1"):
     html_stats, totals = _fetch_plan_stats_html(group, period)
     ics_map = _fetch_ics_dates_map(group, period)
-
     today = now_samara().date()
     all_keys = set(html_stats.keys()) | set(ics_map.keys())
     items = []
-
     for key in all_keys:
         h = html_stats.get(key)
         i = ics_map.get(key)
-
         if h:
             subject = h['subject']
             subgroup = h.get('subgroup') or ''
             dates_pairs = h.get('dates_pairs') or {}
             dates_set = set(dates_pairs.keys())
-
             passed_pairs = h.get('passed_pairs')
             passed_hours = h.get('passed_hours')
             plan_hours = h.get('plan_hours')
@@ -1090,20 +1051,17 @@ def fetch_subject_stats_sync(group: str, period: str = "s1"):
             ahead_pairs = h.get('ahead_pairs')
             last_passed = h.get('last_passed') or '—'
             plan_status = h.get('plan_status')
-
             if i:
                 for d in i['counts'].keys():
                     if d not in dates_pairs:
                         dates_pairs[d] = ""
                 dates_set |= set(i['counts'].keys())
-
                 if i.get('events'):
                     calc_ahead, calc_last = _compute_from_ics(i['events'])
                     if ahead_pairs is None:
                         ahead_pairs = calc_ahead
                     if last_passed == '—':
                         last_passed = calc_last
-
             if passed_pairs is None and i:
                 past_dates = [d for d in dates_set if d < today]
                 passed_pairs = sum(i['counts'].get(d, 1) for d in past_dates)
@@ -1132,9 +1090,7 @@ def fetch_subject_stats_sync(group: str, period: str = "s1"):
             ahead_pairs = None
             last_passed = '—'
             plan_status = None
-
         dates_sorted = sorted(dates_set)
-
         if not h:
             events = i.get('events') or []
             if events:
@@ -1161,9 +1117,7 @@ def fetch_subject_stats_sync(group: str, period: str = "s1"):
                 future_dates = [d for d in dates_sorted if d > today]
                 ahead_pairs = sum(ics_counts.get(d, 1) for d in future_dates) or None
                 last_passed = max(past_dates).strftime('%d.%m') if past_dates else '—'
-
         plan_pairs = plan_hours // 2 if plan_hours else None
-
         items.append({
             'subject': subject,
             'subgroup': subgroup,
@@ -1179,7 +1133,6 @@ def fetch_subject_stats_sync(group: str, period: str = "s1"):
             'last_passed': last_passed,
             'plan_status': plan_status,
         })
-
     items.sort(key=lambda x: x['subject'].lower())
     if not totals:
         totals = {
@@ -1241,33 +1194,26 @@ async def update_cache(notify=False, user_id=None):
         if IS_UPDATING:
             return {}, {}
         IS_UPDATING = True
-
         if user_id:
             target_groups = [get_user_main_group(user_id)]
         else:
             target_groups = list(set([GROUPS[0]] + [get_user_main_group(uid) for uid in SUBSCRIBERS]))
-
         old_cache = SCHEDULE_CACHE.copy()
         checked_any = False
-
         sem = asyncio.Semaphore(8)
-
         async def fetch_one(g, date_obj, key):
             async with sem:
                 res = await asyncio.to_thread(fetch_day_data_sync, date_obj, g, False)
             return key, res
-
         tasks = []
         for mg in target_groups:
             for i in range(0, 4):
                 d = now_samara() + timedelta(days=i)
                 key = (mg, d.strftime("%Y-%m-%d"))
                 tasks.append(fetch_one(mg, d, key))
-
         results = await asyncio.gather(*tasks)
         group_new = {}
         group_changed = {}
-
         for key, result in results:
             if result is None:
                 continue
@@ -1276,7 +1222,6 @@ async def update_cache(notify=False, user_id=None):
             ds = key[1]
             group_new.setdefault(g, [])
             group_changed.setdefault(g, [])
-
             old_val = old_cache.get(key)
             if notify:
                 if result:
@@ -1286,17 +1231,14 @@ async def update_cache(notify=False, user_id=None):
                         group_changed[g].append(ds)
                 elif old_val:
                     group_changed[g].append(ds)
-
             SCHEDULE_CACHE[key] = result
             for les in result:
                 BELL_TIMES.add(les['start_time'].strftime("%H:%M"))
                 BELL_TIMES.add(les['end_time'].strftime("%H:%M"))
-
         save_schedule_cache()
         if checked_any:
             LAST_GLOBAL_UPDATE = time.time()
         IS_UPDATING = False
-
         if notify:
             for g in target_groups:
                 nd = group_new.get(g, [])
@@ -1445,11 +1387,9 @@ async def build_schedule_text(target_date, entity, is_teacher=False, user_id=Non
     date_str = f"{target_date.day} {months[target_date.month-1]} ({days[target_date.weekday()]})"
     type_str = "Преподаватель" if is_teacher else "Группа"
     header = f"<b>Расписание на {date_str}</b>\n{type_str}: <b>{entity}</b>\n\n"
-
     rofl = get_user_rofl_mode(user_id) if user_id else False
     if rofl:
         header = rofl_replace(header)
-
     if not lessons:
         text = header + ("Зонятий нет\n\n" if rofl else "Занятий нет\n\n")
     else:
@@ -1467,7 +1407,6 @@ async def build_schedule_text(target_date, entity, is_teacher=False, user_id=Non
             else:
                 status = "○"
             time_str = f"<code>{les['start_time'].strftime('%H:%M')} - {les['end_time'].strftime('%H:%M')}</code>"
-
             info_lines = []
             if is_teacher:
                 if les.get('group'):
@@ -1481,24 +1420,19 @@ async def build_schedule_text(target_date, entity, is_teacher=False, user_id=Non
                 info_lines.append(fmt_cabinet(les['cabinet']))
             if les.get('note'):
                 info_lines.append(les['note'])
-
             info_str = "\n".join([f"<i>{x}</i>" for x in info_lines if x])
-
             if les.get('is_event'):
                 pair_label = "Событие"
             else:
                 pair_label = f"{les['display_num']} пара"
             if rofl:
                 pair_label = rofl_replace(pair_label)
-
             text += f"{status} <b>{pair_label}</b> | {time_str}\n"
             text += f"<blockquote><b>{les['subject']}</b>\n{info_str}</blockquote>\n\n"
-
     if LAST_GLOBAL_UPDATE:
         update_time = datetime.fromtimestamp(LAST_GLOBAL_UPDATE, SAMARA_TZ).strftime('%H:%M:%S')
         upd_label = "Обновлено:" if not rofl else rofl_replace("Обновлено:")
         text += f"<i>{upd_label} <code>{update_time}</code></i>"
-
     return text
 
 async def render_schedule(target_date, entity, is_teacher=False, user_id=None, is_home=False):
@@ -1506,10 +1440,8 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None, i
     rofl = get_user_rofl_mode(user_id) if user_id else False
     main_group = get_user_main_group(user_id) if user_id else GROUPS[0]
     entity_encoded = f"t:{entity}" if is_teacher else f"g:{entity}"
-
     def B(txt):
         return rofl_replace(txt) if rofl else txt
-
     builder = InlineKeyboardBuilder()
     mg_text = f"[ {main_group} ]" if (main_group == entity and not is_teacher) else main_group
     builder.row(types.InlineKeyboardButton(text=mg_text, callback_data=f"grp:{main_group}"))
@@ -1517,33 +1449,26 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None, i
         types.InlineKeyboardButton(text=B("Прочее"), callback_data=f"more:{entity_encoded}"),
         types.InlineKeyboardButton(text=B("Настройки"), callback_data=f"settings:{entity_encoded}")
     )
-
     prev_date = _shift_date(target_date, -1).strftime("%Y-%m-%d")
     next_date = _shift_date(target_date, 1).strftime("%Y-%m-%d")
-
     builder.row(
         types.InlineKeyboardButton(text=B("« Пред. день"), callback_data=f"date:{prev_date}:{entity_encoded}"),
         types.InlineKeyboardButton(text=B("Выбрать дату"), callback_data=f"cal:{target_date.year}:{target_date.month}:{entity_encoded}"),
         types.InlineKeyboardButton(text=B("След. день »"), callback_data=f"date:{next_date}:{entity_encoded}")
     )
-
     builder.row(
         types.InlineKeyboardButton(text=B("К текущему"), callback_data=f"actual:{entity_encoded}"),
         types.InlineKeyboardButton(text=B("Обновить"), callback_data=f"refresh:{entity_encoded}"),
         types.InlineKeyboardButton(text=B("Обновить день"), callback_data=f"refresh_day:{target_date.strftime('%Y-%m-%d')}:{entity_encoded}")
     )
-
     if not is_home:
         builder.row(types.InlineKeyboardButton(text=B("Главное меню"), callback_data="home"))
-
     return text, builder.as_markup()
 
 async def render_more_menu(user_id, entity_encoded):
     rofl = get_user_rofl_mode(user_id)
-
     def B(txt):
         return rofl_replace(txt) if rofl else txt
-
     kb = InlineKeyboardBuilder()
     kb.row(types.InlineKeyboardButton(text=B("Все группы"), callback_data=f"list_grp:{entity_encoded}"))
     kb.row(types.InlineKeyboardButton(text=B("Все преподаватели"), callback_data=f"list_teach:{entity_encoded}"))
@@ -1560,10 +1485,8 @@ async def render_settings(user_id, entity_encoded):
     notif_enabled = get_user_notif_enabled(user_id)
     rofl_enabled = get_user_rofl_mode(user_id)
     kb = InlineKeyboardBuilder()
-
     def B(txt):
         return rofl_replace(txt) if rofl_enabled else txt
-
     kb.row(types.InlineKeyboardButton(text=B("— Основная группа —"), callback_data="ignore"))
     for g in GROUPS:
         btn_text = f"[ {g} ]" if g == current_group else g
@@ -1627,6 +1550,158 @@ async def render_list_menu(entities, type_prefix, is_teacher, back_cb):
     )
     title = "Выберите преподавателя" if is_teacher else "Выберите группу"
     return f"<b>{title}</b>", kb.as_markup()
+
+# ================= INLINE HELPERS =================
+
+def _parse_inline_date(parts):
+    now = now_samara()
+    acad_start_year = now.year if now.month >= 8 else now.year - 1
+    remaining = []
+    target_date = None
+    i = 0
+    while i < len(parts):
+        tok = parts[i].strip().strip(',;')
+        if not tok:
+            i += 1
+            continue
+        low = tok.lower()
+        if low in ('с', 'сегодня', 'today'):
+            target_date = now.date()
+            i += 1
+            continue
+        if low in ('з', 'завтра', 'tomorrow'):
+            target_date = (now + timedelta(days=1)).date()
+            i += 1
+            continue
+        if low in ('пз', 'послезавтра'):
+            target_date = (now + timedelta(days=2)).date()
+            i += 1
+            continue
+        if low in ('в', 'вчера', 'yesterday'):
+            target_date = (now - timedelta(days=1)).date()
+            i += 1
+            continue
+        if low in ('пв', 'позавчера'):
+            target_date = (now - timedelta(days=2)).date()
+            i += 1
+            continue
+        m = re.fullmatch(r'(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?', tok)
+        if m:
+            day = int(m.group(1))
+            month = int(m.group(2))
+            if m.group(3):
+                y = int(m.group(3))
+                year = 2000 + y if y < 100 else y
+            else:
+                year = acad_start_year if month >= 9 else acad_start_year + 1
+            try:
+                target_date = date(year, month, day)
+            except ValueError:
+                pass
+            i += 1
+            continue
+        if i + 1 < len(parts):
+            next_tok = parts[i + 1].strip().strip(',;').lower()
+            if re.fullmatch(r'\d{1,2}', tok) and next_tok in MONTH_GENITIVE_RU:
+                day = int(tok)
+                month = MONTH_GENITIVE_RU[next_tok]
+                year = acad_start_year if month >= 9 else acad_start_year + 1
+                try:
+                    target_date = date(year, month, day)
+                except ValueError:
+                    pass
+                i += 2
+                continue
+        remaining.append(tok)
+        i += 1
+    return target_date, remaining
+
+def _parse_inline_entity(parts, user_id):
+    groups_norm = {_normalize_group(g): g for g in GROUPS}
+    teachers_norm = {_normalize_subject(t): t for t in TEACHERS}
+    for tok in parts:
+        tok = tok.strip().strip(',;')
+        if not tok:
+            continue
+        tnorm = _normalize_group(tok)
+        if tnorm in groups_norm:
+            return groups_norm[tnorm], False
+        tsnorm = _normalize_subject(tok)
+        for tn, tname in teachers_norm.items():
+            if tsnorm and (tsnorm == tn or tsnorm in tn):
+                return tname, True
+    return get_user_main_group(user_id), False
+
+def parse_inline_query(query, user_id):
+    q = query.strip()
+    parts = re.split(r'[\s,;]+', q)
+    parts = [p.strip().strip(',;') for p in parts if p.strip()]
+    # УБРАНО: проверка на "р"/"p" в начале
+    target_date, rem = _parse_inline_date(parts)
+    if target_date is None:
+        target_date = now_samara().date()
+    entity, is_teacher = _parse_inline_entity(rem, user_id)
+    return target_date, entity, is_teacher
+
+@dp.inline_query()
+async def inline_query_handler(inline_query: types.InlineQuery):
+    user_id = inline_query.from_user.id
+    query_raw = inline_query.query.strip()
+    target_date, entity, is_teacher = parse_inline_query(query_raw, user_id)
+    target_dt = datetime.combine(target_date, datetime.min.time(), tzinfo=SAMARA_TZ)
+    rofl = get_user_rofl_mode(user_id)
+    try:
+        text = await build_schedule_text(target_dt, entity, is_teacher, user_id)
+    except Exception as e:
+        text = f"Не удалось получить расписание: {e}"
+    months = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"]
+    days = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+    date_str = f"{target_date.day} {months[target_date.month-1]} ({days[target_date.weekday()]})"
+    type_str = "Преподаватель" if is_teacher else "Группа"
+    title = f"Расписание на {date_str} — {entity}"
+    if rofl:
+        title = rofl_replace(title)
+    desc = f"{type_str}: {entity}. Нажми, чтобы отправить расписание в чат."
+    if rofl:
+        desc = rofl_replace(desc)
+    kb = types.InlineKeyboardMarkup(inline_keyboard=[[
+        types.InlineKeyboardButton(text="Открыть бота", url=f"https://t.me/{BOT_USERNAME}")
+    ]])
+    results = []
+    results.append(types.InlineQueryResultArticle(
+        id=f"sch_{target_date.strftime('%Y%m%d')}_{entity}_{int(is_teacher)}",
+        title=title,
+        description=desc,
+        input_message_content=types.InputTextMessageContent(message_text=text, parse_mode="HTML"),
+        reply_markup=kb
+    ))
+    help_text = (
+        "<b>Инлайн-режим расписания</b>\n\n"
+        "Примеры запросов:\n"
+        "• <code>с</code> — сегодня\n"
+        "• <code>з</code> — завтра\n"
+        "• <code>пз</code> — послезавтра\n"
+        "• <code>в</code> — вчера\n"
+        "• <code>пв</code> — позавчера\n"
+        "• <code>9.09</code> — 9 сентября\n"
+        "• <code>9 ноября</code> — 9 ноября\n"
+        "• <code>и-26-1</code> — группа И-26-1\n"
+        "• <code>созонова</code> — преподаватель Созонова\n"
+        "• <code>с, и-26-1</code> — сегодня для И-26-1\n"
+        "• <code>з, созонова</code> — завтра для Созоновой\n"
+        "• <code>9.09, и-26-1</code> — 9 сентября для И-26-1\n\n"
+        "Можно писать через запятую или просто через пробел.\n"
+        "Если группа/препод не указаны — берётся твоя основная группа из настроек."
+    )
+    results.append(types.InlineQueryResultArticle(
+        id="help_inline_schedule",
+        title="Подсказка по инлайн-режиму",
+        description="с, з, пз, в, пв, 9.09, и-26-1, созонова...",
+        input_message_content=types.InputTextMessageContent(message_text=help_text, parse_mode="HTML")
+    ))
+    await inline_query.answer(results, cache_time=0, is_personal=True)
+
+# ================= HANDLERS =================
 
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
@@ -1834,7 +1909,7 @@ async def handle_confirm_refresh(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("refresh_day:"))
 async def handle_refresh_day(call: CallbackQuery):
-    global LAST_GLOBAL_UPDATE, IS_UPDATING
+    global IS_UPDATING
     if IS_UPDATING:
         await call.answer("Обновление уже идет...", show_alert=True)
         return
@@ -1843,20 +1918,8 @@ async def handle_refresh_day(call: CallbackQuery):
     entity_encoded = parts[2]
     is_teacher = entity_encoded.startswith("t:")
     entity = entity_encoded.split(":", 1)[1]
-    if time.time() - LAST_GLOBAL_UPDATE < 300:
-        wait_mins = int((300 - (time.time() - LAST_GLOBAL_UPDATE)) / 60) + 1
-        text = f"<b>Подтверждение</b>\n\nКэш обновлялся недавно (осталось ждать {wait_mins} мин.).\nТочно обновить данные с сайта?"
-        kb = InlineKeyboardBuilder()
-        kb.row(
-            types.InlineKeyboardButton(text="Да, обновить", callback_data=f"confirm_day:{date_str}:{entity_encoded}"),
-            types.InlineKeyboardButton(text="Отмена", callback_data=f"cancel:{date_str}:{entity_encoded}")
-        )
-        await call.message.edit_text(text, reply_markup=kb.as_markup(), parse_mode="HTML")
-        await call.answer()
-        return
     await call.answer("Обновляю выбранный день...")
     await update_targeted_cache([(entity, is_teacher, date_str)], user_id=call.from_user.id)
-    LAST_GLOBAL_UPDATE = time.time()
     target_date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
     user_id = call.from_user.id
     main_group = get_user_main_group(user_id)
@@ -1874,7 +1937,6 @@ async def handle_refresh_day(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("confirm_day:"))
 async def handle_confirm_day(call: CallbackQuery):
-    global LAST_GLOBAL_UPDATE
     parts = call.data.split(":", 2)
     date_str = parts[1]
     entity_encoded = parts[2]
@@ -1882,7 +1944,6 @@ async def handle_confirm_day(call: CallbackQuery):
     entity = entity_encoded.split(":", 1)[1]
     await call.answer("Обновляю выбранный день...")
     await update_targeted_cache([(entity, is_teacher, date_str)], user_id=call.from_user.id)
-    LAST_GLOBAL_UPDATE = time.time()
     target_date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
     user_id = call.from_user.id
     main_group = get_user_main_group(user_id)
@@ -1990,7 +2051,7 @@ async def handle_rem_menu(call: CallbackQuery):
         default_group = raw
     rofl = get_user_rofl_mode(call.from_user.id)
     kb = InlineKeyboardBuilder()
-    kb.row(types.InlineKeyboardButton(text=("Выберити групу:" if rofl else "Выберите группу:"), callback_data="ignore"))
+    kb.row(types.InlineKeyboardButton(text=("Выберити групу: " if rofl else "Выберите группу: "), callback_data="ignore"))
     btns = []
     for g in GROUPS:
         btns.append(types.InlineKeyboardButton(text=g, callback_data=f"rem_show:{g}:s1"))
@@ -2011,11 +2072,9 @@ async def handle_rem_show(call: CallbackQuery):
     await call.answer("Загружаю...")
     data, totals = await get_rem_data(group, period)
     period_name = PERIOD_NAMES.get(period, period)
-
-    title = "АСТАВШИИСЯ ПЯРЫ" if rofl else "ОСТАВШИЕСЯ ПАРЫ"
     period_title = rofl_replace(period_name) if rofl else period_name
+    title = "АСТАВШИИСЯ ПЯРЫ" if rofl else "ОСТАВШИЕСЯ ПАРЫ"
     lines = [f"<b>{title}</b>", f"<i>{group} · {period_title}</i>", ""]
-
     if totals and (totals.get('passed_pairs') or totals.get('plan_hours') or totals.get('ahead_pairs')):
         tp = totals.get('passed_pairs')
         th = totals.get('passed_hours')
@@ -2034,7 +2093,6 @@ async def handle_rem_show(call: CallbackQuery):
                 tot_line += f" · {aw_lbl}: <b>{ah}</b>"
             lines.append(tot_line)
             lines.append("")
-
     kb = InlineKeyboardBuilder()
     if not data:
         lines.append("Пока пусто")
@@ -2045,7 +2103,6 @@ async def handle_rem_show(call: CallbackQuery):
             subj = item['subject']
             subgrp = item.get('subgroup') or ''
             subj_display = f"{subj} ({subgrp})" if subgrp else subj
-
             passed_p = item.get('passed_pairs')
             plan_p = item.get('plan_pairs')
             passed_h = item.get('passed_hours')
@@ -2055,7 +2112,6 @@ async def handle_rem_show(call: CallbackQuery):
             ahead = item.get('ahead_pairs')
             last_p = item.get('last_passed') or '—'
             plan_status = item.get('plan_status')
-
             item_lines = [f"▸ <b>{subj_display}</b>"]
             if passed_h is not None and plan_h:
                 bar = _progress_bar(passed_h, plan_h)
@@ -2072,7 +2128,6 @@ async def handle_rem_show(call: CallbackQuery):
                 item_lines.append(f"<code>{' · '.join(combo_parts)}</code>")
             elif passed_p is not None:
                 item_lines.append(f"<code>{passed_p} пар</code>")
-
             if plan_status == 'done':
                 st = "план выполнен"
                 item_lines.append(f"<i>{rofl_replace(st) if rofl else st}</i>")
@@ -2085,16 +2140,13 @@ async def handle_rem_show(call: CallbackQuery):
             elif left_p is not None:
                 lh_txt = rofl_replace("осталось") if rofl else "осталось"
                 item_lines.append(f"{lh_txt}: <b>{left_p} пар</b>")
-
             last_lbl = rofl_replace("последняя") if rofl else "последняя"
             ahead_lbl = rofl_replace("впереди") if rofl else "впереди"
             ahead_str = "—" if ahead is None else str(ahead)
             item_lines.append(f"{last_lbl}: <code>{last_p}</code>")
             item_lines.append(f"{ahead_lbl}: <code>{ahead_str}</code>")
-
             chunk.append("\n".join(item_lines).rstrip())
             chunk_subjects.append(subj_display)
-
             if len(chunk) == 3:
                 header_line = ", ".join(chunk_subjects)
                 block = "<b>" + header_line + "</b>\n\n" + "\n\n".join(chunk)
@@ -2105,7 +2157,6 @@ async def handle_rem_show(call: CallbackQuery):
             header_line = ", ".join(chunk_subjects)
             block = "<b>" + header_line + "</b>\n\n" + "\n\n".join(chunk)
             lines.append("<blockquote expandable>" + block + "</blockquote>")
-
         btns = []
         for idx, item in enumerate(data):
             subj = item['subject']
@@ -2114,7 +2165,6 @@ async def handle_rem_show(call: CallbackQuery):
             btns.append(types.InlineKeyboardButton(text=subj_display, callback_data=f"rem_subj:{group}:{period}:{idx}"))
         for i in range(0, len(btns), 2):
             kb.row(*btns[i:i+2])
-
     period_btns = []
     for p_code, p_name in (("s1", "1 семестр"), ("s2", "2 семестр")):
         if p_code == period:
@@ -2128,7 +2178,6 @@ async def handle_rem_show(call: CallbackQuery):
         types.InlineKeyboardButton(text=("Нозад" if rofl else "Назад"), callback_data=f"rem_menu:g:{group}"),
         types.InlineKeyboardButton(text=("Главнае миню" if rofl else "Главное меню"), callback_data="home")
     )
-
     await call.message.edit_text("\n".join(lines), reply_markup=kb.as_markup(), parse_mode="HTML")
 
 @dp.callback_query(F.data.startswith("rem_subj:"))
@@ -2147,7 +2196,6 @@ async def handle_rem_subj(call: CallbackQuery):
     subj_display = f"{subj} ({subgrp})" if subgrp else subj
     period_name = PERIOD_NAMES.get(period, period)
     p_title = rofl_replace(period_name) if rofl else period_name
-
     passed_p = item.get('passed_pairs')
     plan_p = item.get('plan_pairs')
     passed_h = item.get('passed_hours')
@@ -2157,7 +2205,6 @@ async def handle_rem_subj(call: CallbackQuery):
     ahead = item.get('ahead_pairs')
     last_p = item.get('last_passed') or '—'
     plan_status = item.get('plan_status')
-
     lines = [f"<b>{subj_display}</b>", f"<i>{group} · {p_title}</i>", ""]
     if passed_h is not None and plan_h:
         bar = _progress_bar(passed_h, plan_h)
@@ -2172,7 +2219,6 @@ async def handle_rem_subj(call: CallbackQuery):
             combo_parts.append(f"{passed_p} пар")
         combo_parts.append(f"{passed_h} ч")
         lines.append(f"<code>{' · '.join(combo_parts)}</code>")
-
     if plan_status == 'done':
         st = "план выполнен"
         lines.append(f"<i>{rofl_replace(st) if rofl else st}</i>")
@@ -2183,17 +2229,14 @@ async def handle_rem_subj(call: CallbackQuery):
         lines.append(f"{rofl_replace('осталось') if rofl else 'осталось'}: <b>{left_h} ч · {left_p} пар</b>")
     elif left_p is not None:
         lines.append(f"{rofl_replace('осталось') if rofl else 'осталось'}: <b>{left_p} пар</b>")
-
     lines.append(f"{rofl_replace('последняя') if rofl else 'последняя'}: <code>{last_p}</code>")
     lines.append(f"{rofl_replace('впереди') if rofl else 'впереди'}: <code>{'—' if ahead is None else ahead}</code>")
     lines.append("")
-
     dates = item.get('dates') or []
     dates_pairs = item.get('dates_pairs') or {}
     by_month = {}
     for d in dates:
         by_month.setdefault((d.year, d.month), []).append(d)
-
     for (y, m), dlist in sorted(by_month.items()):
         mname = MONTH_NAMES_NOM[m-1]
         if rofl:
@@ -2210,7 +2253,6 @@ async def handle_rem_subj(call: CallbackQuery):
         lines.append("")
         hint = "9·1,2 — несколько пар в день, указаны номера пар"
         lines.append(f"<i>{rofl_replace(hint) if rofl else hint}</i>")
-
     kb = InlineKeyboardBuilder()
     row = []
     for d in sorted(set(dates)):
@@ -2236,10 +2278,8 @@ async def handle_rem_date(call: CallbackQuery):
     _, group, period, idx_str, date_str = call.data.split(":", 4)
     rofl = get_user_rofl_mode(call.from_user.id)
     target_date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
-
     await call.answer("Открываю день...")
     text = await build_schedule_text(target_date, group, False, call.from_user.id)
-
     kb = InlineKeyboardBuilder()
     kb.row(
         types.InlineKeyboardButton(text=("Нозад" if rofl else "Назад"), callback_data=f"rem_subj:{group}:{period}:{idx_str}"),
