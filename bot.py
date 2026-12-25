@@ -36,6 +36,7 @@ GROUPS = ["И-26-1", "С-26-1", "И-26-3", "М-26-1", "О-26-1", "Ю-26-2"]
 TEACHERS = ["Волкова", "Гончаренко", "Ефремова", "Михайлова", "Кузнецова", "Перевозчиков", "Рахимьянова", "Созонова", "Феденев", "Шахова", "Шкляева", "Шагиева", "Соковикова"]
 
 SIGNAL_CHAT_ID = int(os.environ.get("SIGNAL_CHAT_ID", -1004361834522))
+OWNER_ID = int(os.environ.get("OWNER_ID", 5407664029))
 SAMARA_TZ = ZoneInfo("Europe/Samara")
 WEBHOOK_PORT = int(os.environ.get("PORT", 3000))
 
@@ -48,6 +49,7 @@ dp = Dispatcher()
 
 SCHEDULE_CACHE = {}
 SUBSCRIBERS = set()
+ALL_USERS = set()
 LAST_NOTIF_MSGS = {}
 ACTIVE_MESSAGES = {}
 BELL_TIMES = set()
@@ -65,8 +67,14 @@ MESSAGES_FILE = os.path.join(DATA_DIR, 'active_messages.json')
 SCHEDULE_CACHE_FILE = os.path.join(DATA_DIR, 'schedule_cache.json')
 USER_SETTINGS_FILE = os.path.join(DATA_DIR, 'user_settings.json')
 
+def register_user(user_id: int, save: bool = True):
+    if user_id not in ALL_USERS:
+        ALL_USERS.add(user_id)
+        if save:
+            save_state()
+
 def load_state():
-    global ACTIVE_MESSAGES, SUBSCRIBERS
+    global ACTIVE_MESSAGES, SUBSCRIBERS, ALL_USERS
     try:
         os.makedirs(DATA_DIR, exist_ok=True)
         if os.path.exists(MESSAGES_FILE):
@@ -74,25 +82,35 @@ def load_state():
                 data = json.load(f)
                 ACTIVE_MESSAGES = {int(k): v for k, v in data.get('messages', {}).items()}
                 SUBSCRIBERS = set(data.get('subscribers', []))
+                ALL_USERS = set(data.get('all_users', []))
+                ALL_USERS |= SUBSCRIBERS
+                ALL_USERS |= set(ACTIVE_MESSAGES.keys())
     except Exception as e:
         logging.error(f"Ошибка загрузки состояния: {e}")
 
 def save_state():
     try:
         os.makedirs(DATA_DIR, exist_ok=True)
-        data = {'messages': {str(k): v for k, v in ACTIVE_MESSAGES.items()}, 'subscribers': list(SUBSCRIBERS)}
+        data = {
+            'messages': {str(k): v for k, v in ACTIVE_MESSAGES.items()},
+            'subscribers': list(SUBSCRIBERS),
+            'all_users': list(ALL_USERS),
+        }
         with open(MESSAGES_FILE, 'w', encoding='utf-8') as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
     except Exception as e:
         logging.error(f"Ошибка сохранения состояния: {e}")
 
 def load_user_settings():
-    global USER_SETTINGS
+    global USER_SETTINGS, ALL_USERS
     try:
         os.makedirs(DATA_DIR, exist_ok=True)
         if os.path.exists(USER_SETTINGS_FILE):
             with open(USER_SETTINGS_FILE, 'r', encoding='utf-8') as f:
                 USER_SETTINGS = json.load(f)
+            for k in USER_SETTINGS.keys():
+                if str(k).isdigit():
+                    ALL_USERS.add(int(k))
     except Exception as e:
         logging.error(f"Ошибка загрузки настроек: {e}")
 
@@ -1469,6 +1487,7 @@ def parse_inline_query(query, user_id):
 @dp.inline_query()
 async def inline_query_handler(inline_query: types.InlineQuery):
     user_id = inline_query.from_user.id
+    register_user(user_id, save=False)
     query_raw = inline_query.query.strip()
     target_date, entity, is_teacher = parse_inline_query(query_raw, user_id)
     target_dt = datetime.combine(target_date, datetime.min.time(), tzinfo=SAMARA_TZ)
@@ -1497,6 +1516,7 @@ async def inline_query_handler(inline_query: types.InlineQuery):
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     user_id = message.from_user.id
+    register_user(user_id, save=False)
     SUBSCRIBERS.add(user_id)
     main_group = get_user_main_group(user_id)
     actual_date = await get_actual_start_date(main_group, False)
@@ -1508,15 +1528,34 @@ async def cmd_start(message: types.Message):
 @dp.message(Command("settings"))
 async def cmd_settings(message: types.Message):
     user_id = message.from_user.id
+    register_user(user_id, save=True)
     main_group = get_user_main_group(user_id)
     text, markup = await render_settings(user_id, f"g:{main_group}")
     await message.answer(text, reply_markup=markup, parse_mode="HTML")
 
+@dp.message(Command("stats"))
+async def cmd_stats(message: types.Message):
+    if message.from_user.id != OWNER_ID:
+        return
+    register_user(message.from_user.id, save=True)
+    total_users = len(ALL_USERS)
+    notif_subs = len(SUBSCRIBERS)
+    active_msgs = len(ACTIVE_MESSAGES)
+    enabled_notifs = sum(1 for uid in ALL_USERS if get_user_notif_enabled(uid))
+    await message.reply(
+        f"<b>Статистика бота</b>\n\n"
+        f"Всего пользователей (за всё время): <code>{total_users}</code>\n"
+        f"В рассылке (SUBSCRIBERS): <code>{notif_subs}</code>\n"
+        f"С включёнными уведомлениями: <code>{enabled_notifs}</code>\n"
+        f"Активных отслеживаемых сообщений: <code>{active_msgs}</code>",
+        parse_mode="HTML"
+    )
+
 @dp.message(Command("broadcast"))
 async def cmd_broadcast(message: types.Message):
-    owner_id = int(os.environ.get("OWNER_ID", 5407664029))
-    if message.from_user.id != owner_id:
+    if message.from_user.id != OWNER_ID:
         return
+    register_user(message.from_user.id, save=True)
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) < 2 or not parts[1].strip():
         await message.reply("Напиши так: /broadcast Текст сообщения")
@@ -1536,6 +1575,7 @@ async def cmd_broadcast(message: types.Message):
 @dp.message(Command("raspupdate"))
 async def cmd_raspupdate(message: types.Message):
     global IS_UPDATING
+    register_user(message.from_user.id, save=True)
     if IS_UPDATING:
         await message.reply("Обновление уже идет...")
         return
@@ -1560,6 +1600,7 @@ async def ignore_cb(call: CallbackQuery):
 @dp.callback_query(F.data == "home")
 async def handle_home(call: CallbackQuery):
     user_id = call.from_user.id
+    register_user(user_id, save=True)
     main_group = get_user_main_group(user_id)
     actual_date = await get_actual_start_date(main_group, False)
     text, markup = await render_schedule(actual_date, main_group, False, user_id=user_id, is_home=True)
@@ -1570,6 +1611,7 @@ async def handle_home(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("more:"))
 async def handle_more_menu(call: CallbackQuery):
+    register_user(call.from_user.id, save=True)
     entity_encoded = call.data.split(":", 1)[1]
     text, markup = await render_more_menu(call.from_user.id, entity_encoded)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
@@ -1577,6 +1619,7 @@ async def handle_more_menu(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("grp:"))
 async def handle_group_select(call: CallbackQuery):
+    register_user(call.from_user.id, save=True)
     group = call.data.split(":")[1]
     today = now_samara()
     user_id = call.from_user.id
@@ -1590,6 +1633,7 @@ async def handle_group_select(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("teach:"))
 async def handle_teach_select(call: CallbackQuery):
+    register_user(call.from_user.id, save=True)
     teach = call.data.split(":")[1]
     today = now_samara()
     user_id = call.from_user.id
@@ -1601,6 +1645,7 @@ async def handle_teach_select(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("date:"))
 async def handle_date_select(call: CallbackQuery):
+    register_user(call.from_user.id, save=True)
     _, date_str, entity_encoded = call.data.split(":", 2)
     target_date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
     is_teacher = entity_encoded.startswith("t:")
@@ -1617,6 +1662,7 @@ async def handle_date_select(call: CallbackQuery):
 @dp.callback_query(F.data.startswith("actual:"))
 async def handle_actual_date(call: CallbackQuery):
     user_id = call.from_user.id
+    register_user(user_id, save=True)
     main_group = get_user_main_group(user_id)
     actual_date = await get_actual_start_date(main_group, False)
     text, markup = await render_schedule(actual_date, main_group, False, user_id=user_id, is_home=True)
@@ -1627,6 +1673,7 @@ async def handle_actual_date(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("cal:"))
 async def handle_calendar(call: CallbackQuery):
+    register_user(call.from_user.id, save=True)
     _, year, month, entity_encoded = call.data.split(":", 3)
     text, markup = await render_calendar(int(year), int(month), entity_encoded)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
@@ -1634,6 +1681,7 @@ async def handle_calendar(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("list_grp"))
 async def handle_list_grp(call: CallbackQuery):
+    register_user(call.from_user.id, save=True)
     parts = call.data.split(":", 1)
     entity_encoded = parts[1] if len(parts) > 1 else f"g:{get_user_main_group(call.from_user.id)}"
     back_cb = f"more:{entity_encoded}"
@@ -1643,6 +1691,7 @@ async def handle_list_grp(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("list_teach"))
 async def handle_list_teach(call: CallbackQuery):
+    register_user(call.from_user.id, save=True)
     parts = call.data.split(":", 1)
     entity_encoded = parts[1] if len(parts) > 1 else f"g:{get_user_main_group(call.from_user.id)}"
     back_cb = f"more:{entity_encoded}"
@@ -1653,6 +1702,7 @@ async def handle_list_teach(call: CallbackQuery):
 @dp.callback_query(F.data.startswith("refresh:"))
 async def handle_refresh(call: CallbackQuery):
     global LAST_GLOBAL_UPDATE, IS_UPDATING
+    register_user(call.from_user.id, save=True)
     if IS_UPDATING:
         await call.answer("Обновление уже идет...", show_alert=True)
         return
@@ -1674,6 +1724,7 @@ async def handle_refresh(call: CallbackQuery):
 @dp.callback_query(F.data.startswith("confirm:"))
 async def handle_confirm_refresh(call: CallbackQuery):
     global LAST_GLOBAL_UPDATE
+    register_user(call.from_user.id, save=True)
     await call.answer("Обновляю данные...")
     await update_cache(notify=False, user_id=call.from_user.id)
     LAST_GLOBAL_UPDATE = time.time()
@@ -1683,6 +1734,7 @@ async def handle_confirm_refresh(call: CallbackQuery):
 @dp.callback_query(F.data.startswith("refresh_day:"))
 async def handle_refresh_day(call: CallbackQuery):
     global IS_UPDATING
+    register_user(call.from_user.id, save=True)
     if IS_UPDATING:
         await call.answer("Обновление уже идет...", show_alert=True)
         return
@@ -1705,6 +1757,7 @@ async def handle_refresh_day(call: CallbackQuery):
 @dp.callback_query(F.data.startswith("confirm_day:"))
 async def handle_confirm_day(call: CallbackQuery):
     global LAST_GLOBAL_UPDATE
+    register_user(call.from_user.id, save=True)
     parts = call.data.split(":", 2)
     date_str = parts[1]
     entity_encoded = parts[2]
@@ -1724,6 +1777,7 @@ async def handle_confirm_day(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("cancel:"))
 async def handle_cancel_refresh(call: CallbackQuery):
+    register_user(call.from_user.id, save=True)
     parts = call.data.split(":", 2)
     date_str = parts[1]
     entity_encoded = parts[2]
@@ -1739,6 +1793,7 @@ async def handle_cancel_refresh(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("settings:"))
 async def handle_settings(call: CallbackQuery):
+    register_user(call.from_user.id, save=True)
     entity_encoded = call.data.split(":", 1)[1]
     text, markup = await render_settings(call.from_user.id, entity_encoded)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
@@ -1746,6 +1801,7 @@ async def handle_settings(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("set_group:"))
 async def handle_set_group(call: CallbackQuery):
+    register_user(call.from_user.id, save=True)
     _, group, entity_encoded = call.data.split(":", 2)
     set_user_main_group(call.from_user.id, group)
     await call.answer(f"Основная группа: {group}", show_alert=True)
@@ -1755,17 +1811,24 @@ async def handle_set_group(call: CallbackQuery):
 @dp.callback_query(F.data.startswith("toggle_notif:"))
 async def handle_toggle_notif_settings(call: CallbackQuery):
     user_id = call.from_user.id
+    register_user(user_id, save=False)
     entity_encoded = call.data.split(":", 1)[1]
     current = get_user_notif_enabled(user_id)
     set_user_notif_enabled(user_id, not current)
+    if current:
+        SUBSCRIBERS.discard(user_id)
+    else:
+        SUBSCRIBERS.add(user_id)
     new_state = "включены" if not current else "выключены"
     await call.answer(f"Уведомления {new_state}", show_alert=True)
     text, markup = await render_settings(user_id, entity_encoded)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    save_state()
 
 @dp.callback_query(F.data.startswith("toggle_rofl:"))
 async def handle_toggle_rofl(call: CallbackQuery):
     user_id = call.from_user.id
+    register_user(user_id, save=False)
     entity_encoded = call.data.split(":", 1)[1]
     current = get_user_rofl_mode(user_id)
     set_user_rofl_mode(user_id, not current)
@@ -1775,6 +1838,7 @@ async def handle_toggle_rofl(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("back_settings:"))
 async def handle_back_settings(call: CallbackQuery):
+    register_user(call.from_user.id, save=True)
     entity_encoded = call.data.split(":", 1)[1]
     is_teacher = entity_encoded.startswith("t:")
     entity = entity_encoded.split(":", 1)[1]
@@ -1790,6 +1854,7 @@ async def handle_back_settings(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("toggle:"))
 async def handle_toggle_notif(call: CallbackQuery):
+    register_user(call.from_user.id, save=True)
     entity_encoded = call.data.split(":", 2)[2]
     text, markup = await render_settings(call.from_user.id, entity_encoded)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
@@ -1799,6 +1864,7 @@ PERIOD_NAMES = {"s1": "1 семестр", "s2": "2 семестр"}
 
 @dp.callback_query(F.data.startswith("rem_menu:"))
 async def handle_rem_menu(call: CallbackQuery):
+    register_user(call.from_user.id, save=True)
     raw = call.data.split(":", 1)[1]
     if raw.startswith("g:"):
         default_group = raw.split(":", 1)[1]
@@ -1821,6 +1887,7 @@ async def handle_rem_menu(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("rem_show:"))
 async def handle_rem_show(call: CallbackQuery):
+    register_user(call.from_user.id, save=True)
     _, group, period = call.data.split(":", 2)
     rofl = get_user_rofl_mode(call.from_user.id)
     await call.answer("Загружаю...")
@@ -1933,6 +2000,7 @@ async def handle_rem_show(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("rem_subj:"))
 async def handle_rem_subj(call: CallbackQuery):
+    register_user(call.from_user.id, save=True)
     _, group, period, idx_str = call.data.split(":", 3)
     idx = int(idx_str)
     rofl = get_user_rofl_mode(call.from_user.id)
@@ -2022,6 +2090,7 @@ async def handle_rem_subj(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("rem_date:"))
 async def handle_rem_date(call: CallbackQuery):
+    register_user(call.from_user.id, save=True)
     _, group, period, idx_str, date_str = call.data.split(":", 4)
     rofl = get_user_rofl_mode(call.from_user.id)
     target_date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=SAMARA_TZ)
