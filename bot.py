@@ -1512,6 +1512,27 @@ async def cmd_settings(message: types.Message):
     text, markup = await render_settings(user_id, f"g:{main_group}")
     await message.answer(text, reply_markup=markup, parse_mode="HTML")
 
+@dp.message(Command("broadcast"))
+async def cmd_broadcast(message: types.Message):
+    owner_id = int(os.environ.get("OWNER_ID", 5407664029))
+    if message.from_user.id != owner_id:
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        await message.reply("Напиши так: /broadcast Текст сообщения")
+        return
+    broadcast_text = parts[1].strip()
+    sent = 0
+    failed = 0
+    for user_id in list(SUBSCRIBERS):
+        try:
+            await bot.send_message(user_id, broadcast_text)
+            sent += 1
+            await asyncio.sleep(0.05)
+        except Exception:
+            failed += 1
+    await message.reply(f"Готово. Отправлено: {sent}, ошибок: {failed}")
+
 @dp.message(Command("raspupdate"))
 async def cmd_raspupdate(message: types.Message):
     global IS_UPDATING
