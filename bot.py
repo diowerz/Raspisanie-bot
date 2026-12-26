@@ -91,11 +91,7 @@ def load_state():
 def save_state():
     try:
         os.makedirs(DATA_DIR, exist_ok=True)
-        data = {
-            'messages': {str(k): v for k, v in ACTIVE_MESSAGES.items()},
-            'subscribers': list(SUBSCRIBERS),
-            'all_users': list(ALL_USERS),
-        }
+        data = {'messages': {str(k): v for k, v in ACTIVE_MESSAGES.items()}, 'subscribers': list(SUBSCRIBERS), 'all_users': list(ALL_USERS)}
         with open(MESSAGES_FILE, 'w', encoding='utf-8') as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
     except Exception as e:
@@ -122,34 +118,59 @@ def save_user_settings():
     except Exception as e:
         logging.error(f"Ошибка сохранения настроек: {e}")
 
+def _uid_dict(user_id):
+    uid = str(user_id)
+    if uid not in USER_SETTINGS:
+        USER_SETTINGS[uid] = {}
+    return USER_SETTINGS[uid]
+
 def get_user_main_group(user_id: int) -> str:
     return USER_SETTINGS.get(str(user_id), {}).get("main_group", GROUPS[0])
 
 def set_user_main_group(user_id: int, group: str):
-    uid = str(user_id)
-    if uid not in USER_SETTINGS:
-        USER_SETTINGS[uid] = {}
-    USER_SETTINGS[uid]["main_group"] = group
+    d = _uid_dict(user_id)
+    d["main_group"] = group
+    save_user_settings()
+
+def get_user_extra_groups(user_id: int):
+    v = USER_SETTINGS.get(str(user_id), {}).get("extra_groups", [])
+    return v if isinstance(v, list) else []
+
+def set_user_extra_groups(user_id: int, groups):
+    d = _uid_dict(user_id)
+    d["extra_groups"] = list(groups)
     save_user_settings()
 
 def get_user_notif_enabled(user_id: int) -> bool:
     return USER_SETTINGS.get(str(user_id), {}).get("notif_enabled", True)
 
 def set_user_notif_enabled(user_id: int, enabled: bool):
-    uid = str(user_id)
-    if uid not in USER_SETTINGS:
-        USER_SETTINGS[uid] = {}
-    USER_SETTINGS[uid]["notif_enabled"] = enabled
+    d = _uid_dict(user_id)
+    d["notif_enabled"] = enabled
     save_user_settings()
 
 def get_user_rofl_mode(user_id: int) -> bool:
     return USER_SETTINGS.get(str(user_id), {}).get("rofl_mode", False)
 
 def set_user_rofl_mode(user_id: int, enabled: bool):
-    uid = str(user_id)
-    if uid not in USER_SETTINGS:
-        USER_SETTINGS[uid] = {}
-    USER_SETTINGS[uid]["rofl_mode"] = enabled
+    d = _uid_dict(user_id)
+    d["rofl_mode"] = enabled
+    save_user_settings()
+
+def get_user_rofl_pairs(user_id: int) -> bool:
+    return USER_SETTINGS.get(str(user_id), {}).get("rofl_pairs", False)
+
+def set_user_rofl_pairs(user_id: int, enabled: bool):
+    d = _uid_dict(user_id)
+    d["rofl_pairs"] = enabled
+    save_user_settings()
+
+def get_user_hide_quick_groups(user_id: int) -> bool:
+    return USER_SETTINGS.get(str(user_id), {}).get("hide_quick_groups", False)
+
+def set_user_hide_quick_groups(user_id: int, enabled: bool):
+    d = _uid_dict(user_id)
+    d["hide_quick_groups"] = enabled
     save_user_settings()
 
 def load_schedule_cache():
@@ -199,75 +220,46 @@ def save_schedule_cache():
         logging.error(f"Ошибка сохранения кэша: {e}")
 
 ROFL_REPLACEMENTS = {
-    "ОСТАВШИЕСЯ ПАРЫ": "АСТАВШИИСЯ ПЯРЫ",
-    "Оставшиеся пары": "Аставшиися пяры",
-    "оставшиеся пары": "аставшиися пяры",
-    "Главное меню": "Главнае миню",
-    "Прочее": "Прачие",
-    "Выберите действие": "Выберити действее",
-    "учебный год": "учыбный год",
-    "1 семестр": "1 симестр",
-    "2 семестр": "2 симестр",
-    "семестр": "симестр",
-    "план выполнен": "план выпалнин",
-    "план набран с будущими парами": "план набран с будищими пярами",
-    "план набран с будущими": "план набран с будищими",
-    "последняя": "послидняя",
-    "впереди": "фпириди",
-    "осталось": "асталось",
-    "Итого": "Итога",
-    "Пока пусто": "Пока пуста",
+    "ОСТАВШИЕСЯ ПАРЫ": "АСТАВШИИСЯ ПЯРЫ", "Оставшиеся пары": "Аставшиися пяры", "оставшиеся пары": "аставшиися пяры",
+    "Главное меню": "Главнае миню", "Прочее": "Прачие", "Выберите действие": "Выберити действее",
+    "учебный год": "учыбный год", "1 семестр": "1 симестр", "2 семестр": "2 симестр", "семестр": "симестр",
+    "план выполнен": "план выпалнин", "план набран с будущими парами": "план набран с будищими пярами",
+    "план набран с будущими": "план набран с будищими", "последняя": "послидняя", "впереди": "фпириди",
+    "осталось": "асталось", "Итого": "Итога", "Пока пусто": "Пока пуста",
     "несколько пар в день — номера пар": "нискалька пяр ф динь — номера пяр",
-    "К списку предметов": "К списку приподов",
-    "Другая группа": "Другая група",
+    "К списку предметов": "К списку приподов", "Другая группа": "Другая група",
     "Появилось новое расписание": "Паявилось новае расписане",
     "Изменилось существующее расписание": "Изменилось сущиствующее расписане",
-    "Расписание на": "Расписане на",
-    "Занятий нет": "Зонятий нет",
-    "Преподаватель": "Приподаватель",
-    "Группа": "Група",
-    "Обновлено:": "Обновлино:",
-    "Обновить день": "Обновлить динь",
-    "Обновить": "Обновлить",
-    "Все преподаватели": "Вси приподы",
-    "Все группы": "Вси групи",
-    "Оставшиеся": "Аставшиися",
-    "Настройки": "Настройке",
-    "Уведомления": "Увидомления",
-    "Основная группа": "Аснавная група",
-    "Рофлрежим": "Рофларежым",
-    "К текущему": "К типерешнему",
-    "Пред. день": "Прид. динь",
-    "След. день": "Слид. динь",
-    "Выберите группу": "Выберити групу",
-    "Выберите преподавателя": "Выберити припода",
-    "Выберите дату": "Выберити дяту",
-    "Выбрать дату": "Вибрать дяту",
-    "Событие": "сабыте",
-    "Назад": "Нозад",
-    "пара": "пяра",
-    "пары": "пяры",
-    "пар": "пяр",
-    "день": "динь",
-    "января": "янворя",
-    "февраля": "фивраля",
-    "марта": "морта",
-    "апреля": "априля",
-    "мая": "моя",
-    "июня": "йуня",
-    "июля": "йуля",
-    "августа": "офгуста",
-    "сентября": "синтьабря",
-    "октября": "актября",
-    "ноября": "ноябня",
-    "декабря": "дикобря",
-    "понедельник": "понидельник",
-    "вторник": "фторник",
-    "среда": "срида",
-    "четверг": "читверг",
-    "пятница": "питница",
-    "суббота": "субота",
-    "воскресенье": "васкрисенье",
+    "Расписание на": "Расписане на", "Занятий нет": "Зонятий нет", "Преподаватель": "Приподаватель",
+    "Группа": "Група", "Обновлено:": "Обновлино:", "Обновить день": "Обновлить динь", "Обновить": "Обновлить",
+    "Все преподаватели": "Вси приподы", "Все группы": "Вси групи", "Оставшиеся": "Аставшиися",
+    "Настройки": "Настройке", "Уведомления": "Увидомления", "Основная группа": "Аснавная група",
+    "Рофлрежим": "Рофларежым", "К текущему": "К типерешнему", "Пред. день": "Прид. динь", "След. день": "Слид. динь",
+    "Выберите группу": "Выберити групу", "Выберите преподавателя": "Выберити припода",
+    "Выберите дату": "Выберити дяту", "Выбрать дату": "Вибрать дяту", "Событие": "сабыте", "Назад": "Нозад",
+    "пара": "пяра", "пары": "пяры", "пар": "пяр", "день": "динь", "января": "янворя", "февраля": "фивраля",
+    "марта": "морта", "апреля": "априля", "мая": "моя", "июня": "йуня", "июля": "йуля", "августа": "офгуста",
+    "сентября": "синтьабря", "октября": "актября", "ноября": "ноябня", "декабря": "дикобря",
+    "понедельник": "понидельник", "вторник": "фторник", "среда": "срида", "четверг": "читверг",
+    "пятница": "питница", "суббота": "субота", "воскресенье": "васкрисенье",
+}
+
+ROFL_SUBJECT_REPLACEMENTS = {
+    "Физическая культура": "физра",
+    "Математика": "мотиматека",
+    "История": "истори",
+    "Литература": "литра",
+    "Русский язык": "русич",
+    "Иностранный язык": "ин.яз",
+    "Информатика": "инфа",
+    "Биология": "био",
+    "География": "гео",
+    "Химия": "химия",
+    "Обществознание": "общество",
+    "ОБЗР": "обж",
+    "Физика": "физика",
+    "Разговоры о важном": "разговоры",
+    "Час общения": "час общения",
 }
 
 def rofl_replace(text: str) -> str:
@@ -276,6 +268,14 @@ def rofl_replace(text: str) -> str:
     result = text
     for old in sorted(ROFL_REPLACEMENTS.keys(), key=len, reverse=True):
         result = result.replace(old, ROFL_REPLACEMENTS[old])
+    return result
+
+def rofl_replace_subject(text: str) -> str:
+    if not text:
+        return text
+    result = text
+    for old, new in sorted(ROFL_SUBJECT_REPLACEMENTS.items(), key=lambda x: len(x[0]), reverse=True):
+        result = re.sub(re.escape(old), new, result, flags=re.IGNORECASE)
     return result
 
 def now_samara():
@@ -333,6 +333,16 @@ def _normalize_subject(s: str) -> str:
     s = s.split(' · ')[0]
     s = re.sub(r'[^a-zа-я0-9 ]', ' ', s)
     return re.sub(r'\s+', ' ', s).strip()
+
+def _split_subject_note(s: str):
+    if not s:
+        return "", None
+    m = re.search(r'\s*\((консультация|конс\.?|экзамен|зач[её]т|впр|кр|срез|тест)\)\s*$', s, re.IGNORECASE)
+    if m:
+        note = m.group(1).strip()
+        base = s[:m.start()].strip()
+        return base, note
+    return s.strip(), None
 
 def _progress_bar(done, total, width=10):
     if not total or total <= 0:
@@ -414,9 +424,9 @@ def _fetch_ics_dates_map(group: str, period: str):
                 end = datetime.combine(end, datetime.min.time(), tzinfo=SAMARA_TZ)
         else:
             end = start + timedelta(hours=1, minutes=30)
-        key = _normalize_subject(base)
+        key = _normalize_subject(_split_subject_note(base)[0])
         if key not in result:
-            result[key] = {'subject': base, 'counts': {}, 'events': [], 'seen': set()}
+            result[key] = {'subject': _split_subject_note(base)[0], 'note': _split_subject_note(base)[1], 'counts': {}, 'events': [], 'seen': set()}
         slot_key = (start.replace(second=0, microsecond=0), end.replace(second=0, microsecond=0))
         if slot_key in result[key]['seen']:
             continue
@@ -484,6 +494,10 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
                 def flush():
                     nonlocal c_subj, c_teach, c_cab, c_start, c_end, c_group, c_note
                     if c_subj:
+                        base_subj, subj_note = _split_subject_note(c_subj)
+                        if subj_note:
+                            c_note = (c_note + " " + subj_note).strip() if c_note else subj_note
+                            c_subj = base_subj
                         slot_items.append({"subject": c_subj, "teacher": c_teach, "cabinet": c_cab, "start": c_start, "end": c_end, "group": c_group, "note": c_note})
                     c_subj = c_teach = c_cab = c_start = c_end = c_group = c_note = None
                 for line in lines:
@@ -577,7 +591,8 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
         grp.sort(key=lambda x: x['start_time'])
         merged = []
         for item in grp:
-            match = next((m for m in merged if m['subject'] == item['subject'] and m['start_time'] == item['start_time']), None)
+            item_base = _normalize_subject(_split_subject_note(item['subject'])[0])
+            match = next((m for m in merged if _normalize_subject(_split_subject_note(m['subject'])[0]) == item_base and m['start_time'] == item['start_time']), None)
             if match:
                 if item.get('teacher') and item['teacher'] != match.get('teacher'):
                     match['teacher'] = f"{match['teacher']} / {item['teacher']}" if match.get('teacher') else item['teacher']
@@ -590,6 +605,8 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
                         match['note'] += " " + item['note']
                     elif not match.get('note'):
                         match['note'] = item['note']
+                if item.get('end_time') and match.get('end_time') and item['end_time'] > match['end_time']:
+                    match['end_time'] = item['end_time']
             else:
                 merged.append(item)
         for i, les in enumerate(merged):
@@ -606,7 +623,7 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
             day = d.date()
             existing = set()
             for les in final:
-                existing.add((_normalize_subject(les['subject']), les['start_time'].strftime('%H:%M')))
+                existing.add((_normalize_subject(_split_subject_note(les['subject'])[0]), les['start_time'].strftime('%H:%M')))
             for key_subj, data in ics_map.items():
                 for (start_dt, end_dt) in data.get('events', []):
                     if start_dt.date() != day:
@@ -614,17 +631,27 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
                     st = start_dt.time()
                     en = end_dt.time()
                     subj_name = data['subject']
-                    norm = _normalize_subject(subj_name)
+                    ics_note = data.get('note')
+                    base_subj, note_from_name = _split_subject_note(subj_name)
+                    if note_from_name:
+                        ics_note = ics_note or note_from_name
+                    norm = _normalize_subject(base_subj)
                     if (norm, st.strftime('%H:%M')) in existing:
                         continue
-                    dup = False
+                    found = None
                     for les in final:
-                        if _normalize_subject(les['subject']) == norm and abs((les['start_time'].hour * 60 + les['start_time'].minute) - (st.hour * 60 + st.minute)) <= 5:
-                            dup = True
+                        les_base = _normalize_subject(_split_subject_note(les['subject'])[0])
+                        if les_base == norm and abs((les['start_time'].hour * 60 + les['start_time'].minute) - (st.hour * 60 + st.minute)) <= 5:
+                            found = les
                             break
-                    if dup:
+                    if found:
+                        if ics_note:
+                            found['note'] = (found.get('note') + " " + ics_note).strip() if found.get('note') else ics_note
+                        if en > found['end_time']:
+                            found['end_time'] = en
+                        existing.add((norm, st.strftime('%H:%M')))
                         continue
-                    subj_low = subj_name.lower()
+                    subj_low = base_subj.lower()
                     if "разговоры о важном" in subj_low or "час общения" in subj_low:
                         pair_num = 0
                         st = datetime.strptime("08:00", "%H:%M").time()
@@ -632,8 +659,8 @@ def fetch_day_data_sync(d, entity, is_teacher=False):
                         is_ev = True
                     else:
                         pair_num = _pair_num_from_time(st)
-                        is_ev = "впр" in subj_low
-                    final.append({"pair_num": pair_num, "start_time": st, "end_time": en, "subject": subj_name, "teacher": None, "group": None, "cabinet": None, "is_distance": False, "is_event": is_ev, "note": None, "display_num": "0" if pair_num == 0 else str(pair_num)})
+                        is_ev = "впр" in subj_low or (ics_note and "впр" in ics_note.lower())
+                    final.append({"pair_num": pair_num, "start_time": st, "end_time": en, "subject": base_subj, "teacher": None, "group": None, "cabinet": None, "is_distance": False, "is_event": is_ev, "note": ics_note, "display_num": "0" if pair_num == 0 else str(pair_num)})
                     existing.add((norm, st.strftime('%H:%M')))
             final.sort(key=lambda x: (x['pair_num'], x['start_time']))
         except Exception as e:
@@ -1077,13 +1104,15 @@ async def get_schedule_for_date(target_date, entity, is_teacher=False):
             return []
     return SCHEDULE_CACHE.get(key, [])
 
-async def update_cache(notify=False, user_id=None):
+async def update_cache(notify=False, user_id=None, target_groups_override=None, days=5):
     global LAST_GLOBAL_UPDATE, IS_UPDATING, BELL_TIMES
     async with UPDATE_LOCK:
         if IS_UPDATING:
             return {}, {}
         IS_UPDATING = True
-        if user_id:
+        if target_groups_override:
+            target_groups = list(target_groups_override)
+        elif user_id:
             target_groups = [get_user_main_group(user_id)]
         else:
             target_groups = list(set([GROUPS[0]] + [get_user_main_group(uid) for uid in SUBSCRIBERS]))
@@ -1096,7 +1125,7 @@ async def update_cache(notify=False, user_id=None):
             return key, res
         tasks = []
         for mg in target_groups:
-            for i in range(0, 4):
+            for i in range(0, days):
                 d = now_samara() + timedelta(days=i)
                 key = (mg, d.strftime("%Y-%m-%d"))
                 tasks.append(fetch_one(mg, d, key))
@@ -1158,7 +1187,7 @@ async def update_targeted_cache(entities_to_update, user_id=None):
 async def get_actual_start_date(entity, is_teacher=False):
     today = now_samara().replace(hour=0, minute=0, second=0, microsecond=0)
     now_time = now_samara().time()
-    for i in range(4):
+    for i in range(5):
         check_date = today + timedelta(days=i)
         key = (entity, check_date.strftime("%Y-%m-%d"))
         lessons = SCHEDULE_CACHE.get(key, [])
@@ -1265,6 +1294,7 @@ async def build_schedule_text(target_date, entity, is_teacher=False, user_id=Non
     type_str = "Преподаватель" if is_teacher else "Группа"
     header = f"<b>Расписание на {date_str}</b>\n{type_str}: <b>{entity}</b>\n\n"
     rofl = get_user_rofl_mode(user_id) if user_id else False
+    rofl_pairs = get_user_rofl_pairs(user_id) if user_id else False
     if rofl:
         header = rofl_replace(header)
     if not lessons:
@@ -1304,8 +1334,11 @@ async def build_schedule_text(target_date, entity, is_teacher=False, user_id=Non
                 pair_label = f"{les['display_num']} пара"
             if rofl:
                 pair_label = rofl_replace(pair_label)
+            subj_text = les['subject']
+            if rofl_pairs:
+                subj_text = rofl_replace_subject(subj_text)
             text += f"{status} <b>{pair_label}</b> | {time_str}\n"
-            text += f"<blockquote><b>{les['subject']}</b>\n{info_str}</blockquote>\n\n"
+            text += f"<blockquote><b>{subj_text}</b>\n{info_str}</blockquote>\n\n"
     if LAST_GLOBAL_UPDATE:
         update_time = datetime.fromtimestamp(LAST_GLOBAL_UPDATE, SAMARA_TZ).strftime('%H:%M:%S')
         upd_label = "Обновлено:" if not rofl else rofl_replace("Обновлено:")
@@ -1320,8 +1353,19 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None, i
     def B(txt):
         return rofl_replace(txt) if rofl else txt
     builder = InlineKeyboardBuilder()
-    mg_text = f"[ {main_group} ]" if (main_group == entity and not is_teacher) else main_group
-    builder.row(types.InlineKeyboardButton(text=mg_text, callback_data=f"grp:{main_group}"))
+    hide_quick = get_user_hide_quick_groups(user_id) if user_id else False
+    if not hide_quick:
+        groups_to_show = [main_group]
+        if user_id:
+            for g in get_user_extra_groups(user_id):
+                if g != main_group and g not in groups_to_show:
+                    groups_to_show.append(g)
+        group_btns = []
+        for g in groups_to_show:
+            btn_text = f"[ {g} ]" if (g == entity and not is_teacher) else g
+            group_btns.append(types.InlineKeyboardButton(text=btn_text, callback_data=f"grp:{g}"))
+        for i in range(0, len(group_btns), 2):
+            builder.row(*group_btns[i:i+2])
     builder.row(types.InlineKeyboardButton(text=B("Прочее"), callback_data=f"more:{entity_encoded}"), types.InlineKeyboardButton(text=B("Настройки"), callback_data=f"settings:{entity_encoded}"))
     prev_date = _shift_date(target_date, -1).strftime("%Y-%m-%d")
     next_date = _shift_date(target_date, 1).strftime("%Y-%m-%d")
@@ -1339,28 +1383,109 @@ async def render_more_menu(user_id, entity_encoded):
     kb.row(types.InlineKeyboardButton(text=B("Все группы"), callback_data=f"list_grp:{entity_encoded}"))
     kb.row(types.InlineKeyboardButton(text=B("Все преподаватели"), callback_data=f"list_teach:{entity_encoded}"))
     kb.row(types.InlineKeyboardButton(text=B("Оставшиеся пары"), callback_data=f"rem_menu:{entity_encoded}"))
+    kb.row(types.InlineKeyboardButton(text=B("Инлайн-режим"), callback_data=f"inline_help:{entity_encoded}"))
+    if user_id == OWNER_ID:
+        kb.row(types.InlineKeyboardButton(text=B("Проверить новые (И-26-1)"), callback_data="checknew"))
     kb.row(types.InlineKeyboardButton(text=B("Назад"), callback_data="home"), types.InlineKeyboardButton(text=B("Главное меню"), callback_data="home"))
-    text = f"<b>{B('Прочее')}</b>\n\n{B('Выберите действие:')}"
+    text = f"<b>{B('Прочее')}</b>\n\n{B('Выберите действие:')}\n\n<i>Разработчик: @diowerz</i>"
     return text, kb.as_markup()
 
-async def render_settings(user_id, entity_encoded):
+def _build_settings_root(user_id, entity_encoded):
     current_group = get_user_main_group(user_id)
     notif_enabled = get_user_notif_enabled(user_id)
     rofl_enabled = get_user_rofl_mode(user_id)
+    rofl_pairs = get_user_rofl_pairs(user_id)
+    hide_quick = get_user_hide_quick_groups(user_id)
     kb = InlineKeyboardBuilder()
     def B(txt):
         return rofl_replace(txt) if rofl_enabled else txt
-    kb.row(types.InlineKeyboardButton(text=B("— Основная группа —"), callback_data="ignore"))
+    kb.row(
+        types.InlineKeyboardButton(text=B("Основная группа"), callback_data=f"settings_main:{entity_encoded}"),
+        types.InlineKeyboardButton(text=B("Доп. группы"), callback_data=f"settings_extra:{entity_encoded}")
+    )
+    kb.row(
+        types.InlineKeyboardButton(text=B("Рофлрежим"), callback_data=f"settings_rofl:{entity_encoded}"),
+        types.InlineKeyboardButton(text=(B("Уведомления: [Вкл]") if notif_enabled else B("Уведомления: [Выкл]")), callback_data=f"toggle_notif:{entity_encoded}")
+    )
+    kb.row(types.InlineKeyboardButton(text=(B("Скрыть быстрые группы: [Вкл]") if hide_quick else B("Скрыть быстрые группы: [Выкл]")), callback_data=f"toggle_hide_quick:{entity_encoded}"))
+    kb.row(types.InlineKeyboardButton(text=B("Назад"), callback_data=f"back_settings:{entity_encoded}"), types.InlineKeyboardButton(text=B("Главное меню"), callback_data="home"))
+    text = (
+        f"<b>{B('Настройки')}</b>\n\n"
+        f"{B('Основная группа')}: <b>{current_group}</b>\n"
+        f"{B('Доп. группы')}: <b>{', '.join(get_user_extra_groups(user_id)) or 'нет'}</b>\n"
+        f"{B('Уведомления')}: {'включены' if notif_enabled else 'выключены'}\n"
+        f"{B('Рофлрежим')}: {'включен' if rofl_enabled else 'выключен'}\n"
+        f"{B('Рофл для пар')}: {'включен' if rofl_pairs else 'выключен'}\n"
+        f"{B('Скрыть быстрые группы')}: {'включено' if hide_quick else 'выключено'}\n\n"
+        f"<i>Разработчик: @diowerz</i>"
+    )
+    return text, kb.as_markup()
+
+async def render_settings_root(user_id, entity_encoded):
+    text, markup = _build_settings_root(user_id, entity_encoded)
+    return text, markup
+
+async def render_settings_main_group(user_id, entity_encoded):
+    current_group = get_user_main_group(user_id)
+    kb = InlineKeyboardBuilder()
     for g in GROUPS:
         btn_text = f"[ {g} ]" if g == current_group else g
         kb.row(types.InlineKeyboardButton(text=btn_text, callback_data=f"set_group:{g}:{entity_encoded}"))
-    kb.row(types.InlineKeyboardButton(text=B("— Уведомления —"), callback_data="ignore"))
-    notif_text = B("Уведомления: [Вкл]") if notif_enabled else B("Уведомления: [Выкл]")
-    kb.row(types.InlineKeyboardButton(text=notif_text, callback_data=f"toggle_notif:{entity_encoded}"))
-    rofl_text = B("Рофлрежим: [Вкл]") if rofl_enabled else B("Рофлрежим: [Выкл]")
-    kb.row(types.InlineKeyboardButton(text=rofl_text, callback_data=f"toggle_rofl:{entity_encoded}"))
-    kb.row(types.InlineKeyboardButton(text=B("Назад"), callback_data=f"back_settings:{entity_encoded}"), types.InlineKeyboardButton(text=B("Главное меню"), callback_data="home"))
-    text = f"<b>{B('Настройки')}</b>\n\n{B('Основная группа')}: <b>{current_group}</b>\n{B('Уведомления')}: {'включены' if notif_enabled else 'выключены'}\n{B('Рофлрежим')}: {'включен' if rofl_enabled else 'выключен'}\n\n{B('Выберите группу для расписания и уведомлений:')}"
+    kb.row(types.InlineKeyboardButton(text="Назад", callback_data=f"settings:{entity_encoded}"), types.InlineKeyboardButton(text="Главное меню", callback_data="home"))
+    text = f"<b>Основная группа</b>\n\nВыбрана: <b>{current_group}</b>\n\n<i>Разработчик: @diowerz</i>"
+    return text, kb.as_markup()
+
+async def render_settings_extra_groups(user_id, entity_encoded):
+    main_group = get_user_main_group(user_id)
+    extras = get_user_extra_groups(user_id)
+    kb = InlineKeyboardBuilder()
+    for g in GROUPS:
+        if g == main_group:
+            kb.row(types.InlineKeyboardButton(text=f"{g} (основная)", callback_data="ignore"))
+        else:
+            selected = g in extras
+            btn_text = f"[✓] {g}" if selected else g
+            kb.row(types.InlineKeyboardButton(text=btn_text, callback_data=f"toggle_extra:{g}:{entity_encoded}"))
+    kb.row(types.InlineKeyboardButton(text="Очистить доп. группы", callback_data=f"clear_extra:{entity_encoded}"))
+    kb.row(types.InlineKeyboardButton(text="Назад", callback_data=f"settings:{entity_encoded}"), types.InlineKeyboardButton(text="Главное меню", callback_data="home"))
+    ex_str = ", ".join(extras) if extras else "нет"
+    text = f"<b>Доп. группы</b>\n\nВыбраны: <b>{ex_str}</b>\n\n<i>Разработчик: @diowerz</i>"
+    return text, kb.as_markup()
+
+async def render_settings_rofl(user_id, entity_encoded):
+    rofl_enabled = get_user_rofl_mode(user_id)
+    rofl_pairs = get_user_rofl_pairs(user_id)
+    kb = InlineKeyboardBuilder()
+    kb.row(types.InlineKeyboardButton(text=(f"Рофлрежим: [Вкл]" if rofl_enabled else "Рофлрежим: [Выкл]"), callback_data=f"toggle_rofl:{entity_encoded}"))
+    kb.row(types.InlineKeyboardButton(text=(f"Рофл для пар: [Вкл]" if rofl_pairs else "Рофл для пар: [Выкл]"), callback_data=f"toggle_rofl_pairs:{entity_encoded}"))
+    kb.row(types.InlineKeyboardButton(text="Назад", callback_data=f"settings:{entity_encoded}"), types.InlineKeyboardButton(text="Главное меню", callback_data="home"))
+    text = (
+        "<b>Рофлрежим</b>\n\n"
+        "Рофлрежим меняет надписи интерфейса (расписание, кнопки и т.п.).\n"
+        "Рофл для пар заменяет названия предметов: Физкультура → физра, Математика → мотиматека и т.д.\n\n"
+        "<i>Разработчик: @diowerz</i>"
+    )
+    return text, kb.as_markup()
+
+async def render_inline_help(user_id, entity_encoded):
+    text = (
+        "<b>Инлайн-режим расписания</b>\n\n"
+        "В любом чате напиши <code>@" + BOT_USERNAME + " ...</code>\n\n"
+        "Примеры:\n"
+        "• <code>с</code> — сегодня для основной группы\n"
+        "• <code>с, с-26-1</code> — сегодня для С-26-1\n"
+        "• <code>с, созонова</code> — сегодня для Созоновой\n"
+        "• <code>9.09</code> — 9 сентября\n"
+        "• <code>9.12, с-26-1</code> — 9 декабря для С-26-1\n"
+        "• <code>9 ноября</code> — 9 ноября\n"
+        "• <code>и-26-1</code>, <code>и261</code>, <code>И-26-1</code> — группа\n"
+        "• <code>созонова</code>, <code>соковикова</code> — преподаватель\n\n"
+        "Можно писать через запятую или через пробел.\n"
+        "Если группа/препод не указаны — берётся твоя основная группа из настроек.\n\n"
+        "<i>Разработчик: @diowerz</i>"
+    )
+    kb = InlineKeyboardBuilder()
+    kb.row(types.InlineKeyboardButton(text="Назад", callback_data=f"more:{entity_encoded}"), types.InlineKeyboardButton(text="Главное меню", callback_data="home"))
     return text, kb.as_markup()
 
 async def render_calendar(year, month, entity_encoded):
@@ -1509,7 +1634,25 @@ async def inline_query_handler(inline_query: types.InlineQuery):
     kb = types.InlineKeyboardMarkup(inline_keyboard=[[types.InlineKeyboardButton(text="Открыть бота", url=f"https://t.me/{BOT_USERNAME}")]])
     results = []
     results.append(types.InlineQueryResultArticle(id=f"sch_{target_date.strftime('%Y%m%d')}_{entity}_{int(is_teacher)}", title=title, description=desc, input_message_content=types.InputTextMessageContent(message_text=text, parse_mode="HTML"), reply_markup=kb))
-    help_text = "<b>Инлайн-режим расписания</b>\n\nПримеры запросов:\n• <code>с</code> — сегодня\n• <code>з</code> — завтра\n• <code>пз</code> — послезавтра\n• <code>в</code> — вчера\n• <code>пв</code> — позавчера\n• <code>9.09</code> — 9 сентября\n• <code>9 ноября</code> — 9 ноября\n• <code>и-26-1</code> — группа И-26-1\n• <code>созонова</code> — преподаватель Созонова\n• <code>с, и-26-1</code> — сегодня для И-26-1\n• <code>з, созонова</code> — завтра для Созоновой\n• <code>9.09, и-26-1</code> — 9 сентября для И-26-1\n\nМожно писать через запятую или просто через пробел.\nЕсли группа/препод не указаны — берётся твоя основная группа из настроек."
+    help_text = (
+        "<b>Инлайн-режим расписания</b>\n\n"
+        "Примеры запросов:\n"
+        "• <code>с</code> — сегодня\n"
+        "• <code>з</code> — завтра\n"
+        "• <code>пз</code> — послезавтра\n"
+        "• <code>в</code> — вчера\n"
+        "• <code>пв</code> — позавчера\n"
+        "• <code>9.09</code> — 9 сентября\n"
+        "• <code>9 ноября</code> — 9 ноября\n"
+        "• <code>и-26-1</code> — группа И-26-1\n"
+        "• <code>созонова</code> — преподаватель Созонова\n"
+        "• <code>с, и-26-1</code> — сегодня для И-26-1\n"
+        "• <code>з, созонова</code> — завтра для Созоновой\n"
+        "• <code>9.09, и-26-1</code> — 9 сентября для И-26-1\n\n"
+        "Можно писать через запятую или через пробел.\n"
+        "Если группа/препод не указаны — берётся твоя основная группа из настроек.\n\n"
+        "<i>Разработчик: @diowerz</i>"
+    )
     results.append(types.InlineQueryResultArticle(id="help_inline_schedule", title="Подсказка по инлайн-режиму", description="с, з, пз, в, пв, 9.09, и-26-1, созонова...", input_message_content=types.InputTextMessageContent(message_text=help_text, parse_mode="HTML")))
     await inline_query.answer(results, cache_time=0, is_personal=True)
 
@@ -1530,7 +1673,7 @@ async def cmd_settings(message: types.Message):
     user_id = message.from_user.id
     register_user(user_id, save=True)
     main_group = get_user_main_group(user_id)
-    text, markup = await render_settings(user_id, f"g:{main_group}")
+    text, markup = await render_settings_root(user_id, f"g:{main_group}")
     await message.answer(text, reply_markup=markup, parse_mode="HTML")
 
 @dp.message(Command("stats"))
@@ -1547,7 +1690,8 @@ async def cmd_stats(message: types.Message):
         f"Всего пользователей (за всё время): <code>{total_users}</code>\n"
         f"В рассылке (SUBSCRIBERS): <code>{notif_subs}</code>\n"
         f"С включёнными уведомлениями: <code>{enabled_notifs}</code>\n"
-        f"Активных отслеживаемых сообщений: <code>{active_msgs}</code>",
+        f"Активных отслеживаемых сообщений: <code>{active_msgs}</code>\n\n"
+        f"<i>Разработчик: @diowerz</i>",
         parse_mode="HTML"
     )
 
@@ -1571,6 +1715,26 @@ async def cmd_broadcast(message: types.Message):
         except Exception:
             failed += 1
     await message.reply(f"Готово. Отправлено: {sent}, ошибок: {failed}")
+
+async def _run_checknew():
+    group_new, group_changed = await update_cache(notify=True, target_groups_override=["И-26-1"], days=5)
+    nd = group_new.get("И-26-1", [])
+    cd = group_changed.get("И-26-1", [])
+    if ACTIVE_MESSAGES:
+        await refresh_active_messages()
+    return nd, cd
+
+@dp.message(Command("checknew"))
+async def cmd_checknew(message: types.Message):
+    if message.from_user.id != OWNER_ID:
+        return
+    register_user(message.from_user.id, save=True)
+    await message.reply("Проверяю появление новых пар для И-26-1 на 5 дней вперёд...")
+    nd, cd = await _run_checknew()
+    if nd or cd:
+        await message.reply(f"Готово. Новые дни: {len(nd)}, изменённые дни: {len(cd)}. Уведомления отправлены подписчикам И-26-1.")
+    else:
+        await message.reply("Новых или изменённых пар для И-26-1 не найдено.")
 
 @dp.message(Command("raspupdate"))
 async def cmd_raspupdate(message: types.Message):
@@ -1597,6 +1761,18 @@ async def handle_signal(message: types.Message):
 async def ignore_cb(call: CallbackQuery):
     await call.answer()
 
+@dp.callback_query(F.data == "checknew")
+async def handle_checknew_btn(call: CallbackQuery):
+    if call.from_user.id != OWNER_ID:
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    await call.answer("Проверяю...")
+    nd, cd = await _run_checknew()
+    if nd or cd:
+        await call.message.answer(f"Готово. Новые дни: {len(nd)}, изменённые дни: {len(cd)}. Уведомления отправлены.")
+    else:
+        await call.message.answer("Новых или изменённых пар для И-26-1 не найдено.")
+
 @dp.callback_query(F.data == "home")
 async def handle_home(call: CallbackQuery):
     user_id = call.from_user.id
@@ -1614,6 +1790,14 @@ async def handle_more_menu(call: CallbackQuery):
     register_user(call.from_user.id, save=True)
     entity_encoded = call.data.split(":", 1)[1]
     text, markup = await render_more_menu(call.from_user.id, entity_encoded)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await call.answer()
+
+@dp.callback_query(F.data.startswith("inline_help:"))
+async def handle_inline_help(call: CallbackQuery):
+    register_user(call.from_user.id, save=True)
+    entity_encoded = call.data.split(":", 1)[1]
+    text, markup = await render_inline_help(call.from_user.id, entity_encoded)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     await call.answer()
 
@@ -1795,45 +1979,117 @@ async def handle_cancel_refresh(call: CallbackQuery):
 async def handle_settings(call: CallbackQuery):
     register_user(call.from_user.id, save=True)
     entity_encoded = call.data.split(":", 1)[1]
-    text, markup = await render_settings(call.from_user.id, entity_encoded)
+    text, markup = await render_settings_root(call.from_user.id, entity_encoded)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     await call.answer()
+
+@dp.callback_query(F.data.startswith("settings_main:"))
+async def handle_settings_main(call: CallbackQuery):
+    register_user(call.from_user.id, save=True)
+    entity_encoded = call.data.split(":", 1)[1]
+    text, markup = await render_settings_main_group(call.from_user.id, entity_encoded)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await call.answer()
+
+@dp.callback_query(F.data.startswith("settings_extra:"))
+async def handle_settings_extra(call: CallbackQuery):
+    register_user(call.from_user.id, save=True)
+    entity_encoded = call.data.split(":", 1)[1]
+    text, markup = await render_settings_extra_groups(call.from_user.id, entity_encoded)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await call.answer()
+
+@dp.callback_query(F.data.startswith("settings_rofl:"))
+async def handle_settings_rofl(call: CallbackQuery):
+    register_user(call.from_user.id, save=True)
+    entity_encoded = call.data.split(":", 1)[1]
+    text, markup = await render_settings_rofl(call.from_user.id, entity_encoded)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await call.answer()
+
+@dp.callback_query(F.data.startswith("toggle_extra:"))
+async def handle_toggle_extra(call: CallbackQuery):
+    register_user(call.from_user.id, save=True)
+    _, group, entity_encoded = call.data.split(":", 2)
+    main_group = get_user_main_group(call.from_user.id)
+    if group == main_group:
+        await call.answer("Это основная группа", show_alert=True)
+        return
+    extras = get_user_extra_groups(call.from_user.id)
+    if group in extras:
+        extras.remove(group)
+    else:
+        extras.append(group)
+    set_user_extra_groups(call.from_user.id, extras)
+    text, markup = await render_settings_extra_groups(call.from_user.id, entity_encoded)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await call.answer()
+
+@dp.callback_query(F.data.startswith("clear_extra:"))
+async def handle_clear_extra(call: CallbackQuery):
+    register_user(call.from_user.id, save=True)
+    entity_encoded = call.data.split(":", 1)[1]
+    set_user_extra_groups(call.from_user.id, [])
+    text, markup = await render_settings_extra_groups(call.from_user.id, entity_encoded)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await call.answer("Доп. группы очищены")
 
 @dp.callback_query(F.data.startswith("set_group:"))
 async def handle_set_group(call: CallbackQuery):
     register_user(call.from_user.id, save=True)
     _, group, entity_encoded = call.data.split(":", 2)
     set_user_main_group(call.from_user.id, group)
+    extras = get_user_extra_groups(call.from_user.id)
+    if group in extras:
+        extras.remove(group)
+        set_user_extra_groups(call.from_user.id, extras)
     await call.answer(f"Основная группа: {group}", show_alert=True)
-    text, markup = await render_settings(call.from_user.id, entity_encoded)
+    text, markup = await render_settings_main_group(call.from_user.id, entity_encoded)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
 
 @dp.callback_query(F.data.startswith("toggle_notif:"))
 async def handle_toggle_notif_settings(call: CallbackQuery):
     user_id = call.from_user.id
-    register_user(user_id, save=False)
+    register_user(user_id, save=True)
     entity_encoded = call.data.split(":", 1)[1]
     current = get_user_notif_enabled(user_id)
     set_user_notif_enabled(user_id, not current)
-    if current:
-        SUBSCRIBERS.discard(user_id)
-    else:
-        SUBSCRIBERS.add(user_id)
     new_state = "включены" if not current else "выключены"
     await call.answer(f"Уведомления {new_state}", show_alert=True)
-    text, markup = await render_settings(user_id, entity_encoded)
+    text, markup = await render_settings_root(user_id, entity_encoded)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
-    save_state()
+
+@dp.callback_query(F.data.startswith("toggle_hide_quick:"))
+async def handle_toggle_hide_quick(call: CallbackQuery):
+    user_id = call.from_user.id
+    register_user(user_id, save=True)
+    entity_encoded = call.data.split(":", 1)[1]
+    current = get_user_hide_quick_groups(user_id)
+    set_user_hide_quick_groups(user_id, not current)
+    await call.answer("Быстрые группы скрыты" if not current else "Быстрые группы показаны", show_alert=True)
+    text, markup = await render_settings_root(user_id, entity_encoded)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
 
 @dp.callback_query(F.data.startswith("toggle_rofl:"))
 async def handle_toggle_rofl(call: CallbackQuery):
     user_id = call.from_user.id
-    register_user(user_id, save=False)
+    register_user(user_id, save=True)
     entity_encoded = call.data.split(":", 1)[1]
     current = get_user_rofl_mode(user_id)
     set_user_rofl_mode(user_id, not current)
     await call.answer("Рофлрежим переключен", show_alert=True)
-    text, markup = await render_settings(user_id, entity_encoded)
+    text, markup = await render_settings_rofl(user_id, entity_encoded)
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+
+@dp.callback_query(F.data.startswith("toggle_rofl_pairs:"))
+async def handle_toggle_rofl_pairs(call: CallbackQuery):
+    user_id = call.from_user.id
+    register_user(user_id, save=True)
+    entity_encoded = call.data.split(":", 1)[1]
+    current = get_user_rofl_pairs(user_id)
+    set_user_rofl_pairs(user_id, not current)
+    await call.answer("Рофл для пар переключен", show_alert=True)
+    text, markup = await render_settings_rofl(user_id, entity_encoded)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
 
 @dp.callback_query(F.data.startswith("back_settings:"))
@@ -1856,7 +2112,7 @@ async def handle_back_settings(call: CallbackQuery):
 async def handle_toggle_notif(call: CallbackQuery):
     register_user(call.from_user.id, save=True)
     entity_encoded = call.data.split(":", 2)[2]
-    text, markup = await render_settings(call.from_user.id, entity_encoded)
+    text, markup = await render_settings_root(call.from_user.id, entity_encoded)
     await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     await call.answer("Уведомления теперь в настройках")
 
@@ -1890,6 +2146,7 @@ async def handle_rem_show(call: CallbackQuery):
     register_user(call.from_user.id, save=True)
     _, group, period = call.data.split(":", 2)
     rofl = get_user_rofl_mode(call.from_user.id)
+    rofl_pairs = get_user_rofl_pairs(call.from_user.id)
     await call.answer("Загружаю...")
     data, totals = await get_rem_data(group, period)
     period_name = PERIOD_NAMES.get(period, period)
@@ -1924,6 +2181,8 @@ async def handle_rem_show(call: CallbackQuery):
             subj = item['subject']
             subgrp = item.get('subgroup') or ''
             subj_display = f"{subj} ({subgrp})" if subgrp else subj
+            if rofl_pairs:
+                subj_display = rofl_replace_subject(subj_display)
             passed_p = item.get('passed_pairs')
             plan_p = item.get('plan_pairs')
             passed_h = item.get('passed_hours')
@@ -1983,6 +2242,8 @@ async def handle_rem_show(call: CallbackQuery):
             subj = item['subject']
             subgrp = item.get('subgroup') or ''
             subj_display = f"{subj} ({subgrp})" if subgrp else subj
+            if rofl_pairs:
+                subj_display = rofl_replace_subject(subj_display)
             btns.append(types.InlineKeyboardButton(text=subj_display, callback_data=f"rem_subj:{group}:{period}:{idx}"))
         for i in range(0, len(btns), 2):
             kb.row(*btns[i:i+2])
@@ -2004,6 +2265,7 @@ async def handle_rem_subj(call: CallbackQuery):
     _, group, period, idx_str = call.data.split(":", 3)
     idx = int(idx_str)
     rofl = get_user_rofl_mode(call.from_user.id)
+    rofl_pairs = get_user_rofl_pairs(call.from_user.id)
     await call.answer("Загружаю даты...")
     data, totals = await get_rem_data(group, period)
     if idx >= len(data):
@@ -2013,6 +2275,8 @@ async def handle_rem_subj(call: CallbackQuery):
     subj = item['subject']
     subgrp = item.get('subgroup') or ''
     subj_display = f"{subj} ({subgrp})" if subgrp else subj
+    if rofl_pairs:
+        subj_display = rofl_replace_subject(subj_display)
     period_name = PERIOD_NAMES.get(period, period)
     p_title = rofl_replace(period_name) if rofl else period_name
     passed_p = item.get('passed_pairs')
