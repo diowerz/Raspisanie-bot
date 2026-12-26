@@ -1705,14 +1705,6 @@ async def cmd_start(message: types.Message):
     ACTIVE_MESSAGES[user_id] = {'msg_id': msg.message_id, 'entity': main_group, 'is_teacher': False, 'date_str': actual_date.strftime("%Y-%m-%d"), 'is_home': True}
     save_state()
 
-@dp.message(Command("settings"))
-async def cmd_settings(message: types.Message):
-    user_id = message.from_user.id
-    register_user(user_id, save=True)
-    main_group = get_user_main_group(user_id)
-    text, markup = await render_settings_root(user_id, f"g:{main_group}")
-    await message.answer(text, reply_markup=markup, parse_mode="HTML")
-
 @dp.message(Command("stats"))
 async def cmd_stats(message: types.Message):
     if message.from_user.id != OWNER_ID:
@@ -1732,19 +1724,15 @@ async def cmd_stats(message: types.Message):
         parse_mode="HTML"
     )
 
-@dp.message(Command("broadcast"))
-async def cmd_broadcast(message: types.Message):
-    if message.from_user.id != OWNER_ID:
-        return
-    register_user(message.from_user.id, save=True)
+async def _broadcast(message: types.Message, user_ids):
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) < 2 or not parts[1].strip():
-        await message.reply("Напиши так: /broadcast Текст сообщения")
+        await message.reply(f"Напиши так: {parts[0]} Текст сообщения")
         return
     broadcast_text = parts[1].strip()
     sent = 0
     failed = 0
-    for user_id in list(SUBSCRIBERS):
+    for user_id in user_ids:
         try:
             await bot.send_message(user_id, broadcast_text)
             sent += 1
@@ -1752,6 +1740,20 @@ async def cmd_broadcast(message: types.Message):
         except Exception:
             failed += 1
     await message.reply(f"Готово. Отправлено: {sent}, ошибок: {failed}")
+
+@dp.message(Command("broadcast"))
+async def cmd_broadcast(message: types.Message):
+    if message.from_user.id != OWNER_ID:
+        return
+    register_user(message.from_user.id, save=True)
+    await _broadcast(message, [uid for uid in SUBSCRIBERS if get_user_notif_enabled(uid)])
+
+@dp.message(Command("broadcastall"))
+async def cmd_broadcastall(message: types.Message):
+    if message.from_user.id != OWNER_ID:
+        return
+    register_user(message.from_user.id, save=True)
+    await _broadcast(message, list(ALL_USERS | SUBSCRIBERS))
 
 @dp.message(Command("checknew"))
 async def cmd_checknew(message: types.Message):
@@ -1766,18 +1768,6 @@ async def cmd_checknew(message: types.Message):
         if nd or cd:
             lines.append(f"{g}: новые дни {len(nd)}, изменённые {len(cd)}")
     await message.reply("Готово.\n" + "\n".join(lines) if lines else "Новых или изменённых пар не найдено.")
-
-@dp.message(Command("raspupdate"))
-async def cmd_raspupdate(message: types.Message):
-    global IS_UPDATING
-    register_user(message.from_user.id, save=True)
-    if IS_UPDATING:
-        await message.reply("Обновление уже идет...")
-        return
-    await message.reply("Запускаю глобальное обновление...")
-    await update_cache(notify=False, user_id=message.from_user.id)
-    if ACTIVE_MESSAGES:
-        await refresh_active_messages()
 
 @dp.callback_query(F.data == "ignore")
 async def ignore_cb(call: CallbackQuery):
