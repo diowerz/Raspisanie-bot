@@ -439,7 +439,7 @@ ROFL_REPLACEMENTS = {
     "понедельник": "понидельник", "вторник": "фторник", "среда": "срида", "четверг": "читверг",
     "пятница": "питница", "суббота": "субота", "воскресенье": "васкрисенье",
 
-    "Красивый вид": "Красивай вид", "Звонки": "Званки", "Время": "Врямя", "Предмет": "Придмет", "Где": "Гди",
+    "Красивый вид": "Красивай вид", "Время": "Вримя", "Предмет": "Придмет", "Где": "Гди",
     "Впереди пока ничего нет.": "Впириди пака пуста.", "Прошедшие": "Пратухшие", "Дата": "Дята", "Месяц": "Месиц",
     "Числа": "Чисила", "Подробно": "Падробна", "Было": "Была", "Осталось": "Асталось", "Впереди": "Фпириди",
     "Где препод сейчас: выберите фамилию": "Гди припод ща: выбери фамилею",
@@ -1867,8 +1867,6 @@ async def build_schedule_text(target_date, entity, is_teacher=False, user_id=Non
             parts.append(r_table(["№", ui(user_id, "Время"), ui(user_id, "Пара")], rows, centered=(0, 1)))
         else:
             parts.append(f"<p>{ui(user_id, 'Занятий нет')}</p>")
-        bells = SATURDAY_BELLS if target_date.weekday() == 5 else STANDARD_BELLS
-        parts.append(r_details(ui(user_id, "Звонки"), r_table(["№", ui(user_id, "Время")], [[n, t] for n, t in bells], centered=(0, 1))))
         if LAST_GLOBAL_UPDATE:
             parts.append(f"<footer>{ui(user_id, 'Обновлено:')} {update_time}</footer>")
         rich = "".join(parts)
@@ -2187,7 +2185,7 @@ async def handle_flag(call: CallbackQuery):
         if not rich_available():
             await call.answer("Красивый вид пока недоступен: на сервере старая версия aiogram.", show_alert=True)
             return
-        await call.answer("Нужен свежий Telegram. В веб-версии и Telegram X такие сообщения не показываются.", show_alert=True)
+        await call.answer("Нужен свежий Telegram. Если расписание перестало показываться, отправь команду /view.", show_alert=True)
     set_user_flag(user_id, name, not get_user_flag(user_id, name, name == "week_button"))
     await show(call, *_build_settings_root(user_id, entity_encoded))
     await call.answer()
@@ -2554,6 +2552,28 @@ async def cmd_start(message: types.Message):
     user_id = message.from_user.id
     register_user(user_id, save=False)
     SUBSCRIBERS.add(user_id)
+    main_group = get_user_main_group(user_id)
+    actual_date = await get_actual_start_date(main_group, False)
+    text, markup = await render_schedule(actual_date, main_group, False, user_id=user_id, is_home=True)
+    msg = await send_screen(message.chat.id, text, markup)
+    ACTIVE_MESSAGES[user_id] = {'msg_id': msg.message_id, 'entity': main_group, 'is_teacher': False, 'date_str': actual_date.strftime("%Y-%m-%d"), 'is_home': True}
+    save_state()
+
+@dp.message(Command("view"))
+async def cmd_view(message: types.Message):
+    """Переключает красивый вид без кнопок: если клиент не показывает rich-сообщения, до настроек не добраться."""
+    user_id = message.from_user.id
+    register_user(user_id, save=True)
+    enable = not get_user_flag(user_id, "rich_view", False)
+    if enable and not rich_available():
+        await message.answer("Красивый вид пока недоступен: на сервере старая версия aiogram.")
+        return
+    set_user_flag(user_id, "rich_view", enable)
+    if enable:
+        await message.answer("Красивый вид включён. Если расписание не показывается, отправь /view ещё раз.")
+    else:
+        await message.answer("Красивый вид выключен.")
+    # сразу присылаем свежее расписание, старое сообщение могло не отображаться
     main_group = get_user_main_group(user_id)
     actual_date = await get_actual_start_date(main_group, False)
     text, markup = await render_schedule(actual_date, main_group, False, user_id=user_id, is_home=True)
