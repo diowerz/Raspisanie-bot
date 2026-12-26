@@ -71,6 +71,7 @@ ICS_PARSED_CACHE = {}
 PAGE_CACHE = {}
 CACHE_TS = {}
 NOTIFIED = {}               # то, о чём уже сообщали: {(группа, дата): [пары]}
+PARSER_VERSION = 2
 NOTIFIED_GROUPS = set()     # группы, для которых уже есть точка отсчёта
 FETCH_LOCKS = {}
 FETCH_LOCKS_GUARD = threading.Lock()
@@ -438,6 +439,9 @@ ROFL_REPLACEMENTS = {
     "понедельник": "понидельник", "вторник": "фторник", "среда": "срида", "четверг": "читверг",
     "пятница": "питница", "суббота": "субота", "воскресенье": "васкрисенье",
 
+    "Красивый вид": "Красивай вид", "Звонки": "Званки", "Время": "Врямя", "Предмет": "Придмет", "Где": "Гди",
+    "Впереди пока ничего нет.": "Впириди пака пуста.", "Прошедшие": "Пратухшие", "Дата": "Дята", "Месяц": "Месиц",
+    "Числа": "Чисила", "Подробно": "Падробна", "Было": "Была", "Осталось": "Асталось", "Впереди": "Фпириди",
     "Где препод сейчас: выберите фамилию": "Гди припод ща: выбери фамилею",
     "Где препод сейчас": "Гди припод ща", "сегодня": "сиводня", "Пар в расписании нет.": "Пяр нету, чиль.",
     "Сайт не отвечает, попробуй позже.": "Сайтек прилёг, папробуй пожжэ.",
@@ -706,6 +710,41 @@ def _fetch_ics_dates_map(group: str, period: str, max_age: float = ICS_TTL):
     return result
 
 
+EXAM_WORDS = re.compile(r'экзамен|зач[её]т|консультац|аттестац|квалификац', re.IGNORECASE)
+
+def _parse_group_item(it_div):
+    """Разбор карточки пары на странице групп: <div class=it>предмет, пометки, <div class=m>препод · <b>каб.</b>."""
+    meta = it_div.find("div", class_="m")
+    tags = [t.get_text(" ", strip=True) for t in it_div.find_all("span", class_="tag", recursive=False)]
+    subject = " ".join(p.strip() for p in it_div.find_all(string=True, recursive=False) if p.strip())
+    teacher, cabinet, notes, subgroup = None, None, [], None
+    for tag in tags:
+        if tag.lower().startswith("п/гр"):
+            subgroup = tag
+        elif tag:
+            notes.append(tag)
+    if meta is not None:
+        for bold in meta.find_all("b"):
+            for part in (p.strip() for p in bold.get_text(" ", strip=True).split("·")):
+                if not part:
+                    continue
+                if EXAM_WORDS.search(part):
+                    notes.append(part)
+                elif not cabinet:
+                    cabinet = re.sub(r'^каб\.\s*', '', part, flags=re.IGNORECASE)
+                else:
+                    notes.append(part)
+        teacher = " ".join(p.strip() for p in meta.find_all(string=True, recursive=False)).strip(" ·") or None
+    subject, subject_note = _split_subject_note(subject)
+    if subject_note:
+        notes.append(subject_note)
+    if teacher and subgroup:
+        teacher = f"{teacher} ({subgroup})"
+    elif subgroup:
+        notes.append(subgroup)
+    return {"subject": subject, "teacher": teacher, "cabinet": cabinet, "start": None, "end": None,
+            "group": None, "note": ", ".join(dict.fromkeys(notes)) or None}
+
 def fetch_day_data_sync(d, entity, is_teacher=False, max_age=PAGE_TTL, ics_age=ICS_TTL, use_ics=True):
     date_str = d.strftime("%Y-%m-%d")
     url = f"{BASE_URL}/rasp/?m=teacher&d={date_str}&q={quote(entity)}" if is_teacher else day_url(date_str)
@@ -749,6 +788,11 @@ def fetch_day_data_sync(d, entity, is_teacher=False, max_age=PAGE_TTL, ics_age=I
                 continue
             slot_items = []
             for it_div in it_divs:
+                if not is_teacher and it_div.find("div", class_="m") is not None:
+                    item = _parse_group_item(it_div)
+                    if item["subject"]:
+                        slot_items.append(item)
+                    continue
                 raw_text = it_div.get_text(separator="\n", strip=True)
                 raw_text = re.sub(r'(\d{1,2}:\d{2})\s*\n\s*[-–—−]?\s*\n\s*(\d{1,2}:\d{2})', r'\1-\2', raw_text)
                 lines = [line.strip() for line in raw_text.split("\n") if line.strip()]
@@ -1414,10 +1458,14 @@ def _diff_day(old, new, distort=False, rofl=False):
 
 def save_notified():
     entries = [{'group': g, 'date': d, 'lessons': v} for (g, d), v in NOTIFIED.items()]
-    _write_json(NOTIFIED_FILE, {'groups': sorted(NOTIFIED_GROUPS), 'entries': entries})
+    _write_json(NOTIFIED_FILE, {'parser': PARSER_VERSION, 'groups': sorted(NOTIFIED_GROUPS), 'entries': entries})
 
 def load_notified():
     data = _read_json(NOTIFIED_FILE, {})
+    if data.get('parser') != PARSER_VERSION:
+        # кэш разобран по-старому: начинаем отсчёт заново
+        SCHEDULE_CACHE.clear()
+        return
     NOTIFIED_GROUPS.update(data.get('groups', []))
     for item in data.get('entries', []):
         NOTIFIED[(item['group'], item['date'])] = item['lessons']
@@ -1447,10 +1495,10 @@ async def check_site_health():
     global SITE_ALERT_SENT
     try:
         if FAIL_STREAK >= 3 and not SITE_ALERT_SENT:
-            await bot.send_message(OWNER_ID, f"⚠️ Сайт расписания не отвечает ({FAIL_STREAK} неудач подряд). Проверь сайт и прокси.")
+            await bot.send_message(OWNER_ID, f"Сайт расписания не отвечает ({FAIL_STREAK} неудач подряд). Проверь сайт и прокси.")
             SITE_ALERT_SENT = True
         elif FAIL_STREAK == 0 and SITE_ALERT_SENT:
-            await bot.send_message(OWNER_ID, "✅ Сайт расписания снова отвечает.")
+            await bot.send_message(OWNER_ID, "Сайт расписания снова отвечает.")
             SITE_ALERT_SENT = False
     except Exception as e:
         logging.error(f"Не удалось отправить алерт: {e}")
@@ -1591,7 +1639,7 @@ async def refresh_active_messages(resend=True):
             continue
         try:
             text, markup = await render_schedule(datetime.strptime(data['date_str'], "%Y-%m-%d").replace(tzinfo=SAMARA_TZ), data['entity'], data['is_teacher'], user_id=user_id, is_home=data.get('is_home', False))
-            await bot.edit_message_text(text=text, chat_id=user_id, message_id=data['msg_id'], reply_markup=markup, parse_mode="HTML")
+            await edit_by_id(user_id, data['msg_id'], text, markup)
         except TelegramForbiddenError as e:
             handle_forbidden(user_id, e)
         except TelegramBadRequest as e:
@@ -1599,7 +1647,7 @@ async def refresh_active_messages(resend=True):
                 if not resend:
                     continue
                 try:
-                    msg = await bot.send_message(user_id, text, reply_markup=markup, parse_mode="HTML")
+                    msg = await send_screen(user_id, text, markup)
                     ACTIVE_MESSAGES[user_id]['msg_id'] = msg.message_id
                     save_state()
                 except Exception:
@@ -1668,6 +1716,77 @@ def _countdown(word: str, t, user_id=None) -> str:
         word = ui(user_id, word)
     return f'{word} <tg-time unix="{int(moment.timestamp())}" format="r">в {t.strftime("%H:%M")}</tg-time>'
 
+# ---------- «Красивый вид» (rich-сообщения Telegram) ----------
+RICH_ERROR_REPORTED = False
+
+class Screen(str):
+    """Обычный текст экрана. В .rich лежит rich-HTML, если у пользователя включён красивый вид."""
+    def __new__(cls, plain: str, rich: str = None):
+        obj = super().__new__(cls, plain)
+        obj.rich = rich
+        return obj
+
+def rich_available() -> bool:
+    return hasattr(types, "InputRichMessage")     # нужен aiogram 3.29.1 или новее
+
+def rich_on(user_id) -> bool:
+    return bool(user_id) and rich_available() and get_user_flag(user_id, "rich_view", False)
+
+def _esc(value) -> str:
+    return html.escape(str(value), quote=False)
+
+def r_lines(*parts) -> str:
+    return "<br/>".join(p for p in parts if p)
+
+def r_table(headers, rows, centered=()) -> str:
+    out = ["<table bordered striped>", "<tr>" + "".join(f"<th>{h}</th>" for h in headers) + "</tr>"]
+    for row in rows:
+        cells = "".join(f'<td align="center">{c}</td>' if i in centered else f"<td>{c}</td>" for i, c in enumerate(row))
+        out.append(f"<tr>{cells}</tr>")
+    out.append("</table>")
+    return "".join(out)
+
+def r_details(summary: str, body: str, opened: bool = False) -> str:
+    return f"<details{' open' if opened else ''}><summary>{summary}</summary>{body}</details>"
+
+async def _report_rich_error(error):
+    """Пишет в лог и один раз за запуск сообщает админу, почему красивый вид не отправился."""
+    global RICH_ERROR_REPORTED
+    logging.error(f"Rich-сообщение не отправилось: {error}")
+    if not RICH_ERROR_REPORTED:
+        RICH_ERROR_REPORTED = True
+        try:
+            await bot.send_message(OWNER_ID, f"Красивый вид не отправился, показан обычный. Ошибка: {str(error)[:500]}")
+        except Exception:
+            pass
+
+async def edit_by_id(chat_id, message_id, text, markup):
+    rich = getattr(text, "rich", None)
+    if rich:
+        try:
+            await bot.edit_message_text(chat_id=chat_id, message_id=message_id, rich_message=types.InputRichMessage(html=rich), reply_markup=markup)
+            return
+        except TelegramBadRequest as e:
+            if any(x in e.message for x in ("message is not modified", "message to edit not found", "message can't be edited")):
+                raise
+            await _report_rich_error(e)
+    await bot.edit_message_text(text=str(text), chat_id=chat_id, message_id=message_id, reply_markup=markup, parse_mode="HTML")
+
+async def edit_screen(message, text, markup):
+    if getattr(text, "rich", None):
+        await edit_by_id(message.chat.id, message.message_id, text, markup)
+    else:
+        await message.edit_text(str(text), reply_markup=markup, parse_mode="HTML")
+
+async def send_screen(chat_id, text, markup):
+    rich = getattr(text, "rich", None)
+    if rich:
+        try:
+            return await bot.send_rich_message(chat_id=chat_id, rich_message=types.InputRichMessage(html=rich), reply_markup=markup)
+        except TelegramBadRequest as e:
+            await _report_rich_error(e)
+    return await bot.send_message(chat_id, str(text), reply_markup=markup, parse_mode="HTML")
+
 async def build_schedule_text(target_date, entity, is_teacher=False, user_id=None, countdown=True):
     lessons = await get_schedule_for_date(target_date, entity, is_teacher)
     months = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"]
@@ -1679,6 +1798,7 @@ async def build_schedule_text(target_date, entity, is_teacher=False, user_id=Non
     header = f"<b>Расписание на {date_str}</b>\n{type_str}: <b>{html.escape(entity, quote=False)}</b>\n\n"
     if rofl:
         header = rofl_replace(header)
+    rows = []
     if not lessons:
         text = header + ("Зонятий нет\n\n" if rofl else "Занятий нет\n\n")
     else:
@@ -1724,13 +1844,35 @@ async def build_schedule_text(target_date, entity, is_teacher=False, user_id=Non
             subj_text = les['subject']
             if rofl_pairs:
                 subj_text = rofl_replace_subject(subj_text)
+            number = "—" if les.get('is_event') else les['display_num']
+            details = [f"<i>{_esc(x)}</i>" for x in info_lines if x]
+            if countdown and iw:
+                details.append(_countdown("конец", les['end_time'], user_id))
+            elif countdown and is_today and les['start_time'] == next_start:
+                details.append(_countdown("начало", les['start_time'], user_id))
+            rows.append([f"{number}<br/>{status}",
+                         f"<code>{les['start_time'].strftime('%H:%M')}</code><br/><code>{les['end_time'].strftime('%H:%M')}</code>",
+                         r_lines(f"<b>{_esc(subj_text)}</b>", *details)])
             text += f"{status} <b>{pair_label}</b> | {time_str}\n"
             text += f"<blockquote><b>{html.escape(subj_text, quote=False)}</b>\n{info_str}</blockquote>\n\n"
     if LAST_GLOBAL_UPDATE:
         update_time = datetime.fromtimestamp(LAST_GLOBAL_UPDATE, SAMARA_TZ).strftime('%H:%M:%S')
         upd_label = "Обновлено:" if not rofl else rofl_replace("Обновлено:")
         text += f"<i>{upd_label} <code>{update_time}</code></i>"
-    return text
+    rich = None
+    if rich_on(user_id):
+        title = ui(user_id, "Расписание на") + " " + (rofl_replace(date_str) if rofl else date_str)
+        parts = [f"<h3>{title}</h3>", f"<p>{ui(user_id, type_str)}: <b>{_esc(entity)}</b></p>"]
+        if rows:
+            parts.append(r_table(["№", ui(user_id, "Время"), ui(user_id, "Пара")], rows, centered=(0, 1)))
+        else:
+            parts.append(f"<p>{ui(user_id, 'Занятий нет')}</p>")
+        bells = SATURDAY_BELLS if target_date.weekday() == 5 else STANDARD_BELLS
+        parts.append(r_details(ui(user_id, "Звонки"), r_table(["№", ui(user_id, "Время")], [[n, t] for n, t in bells], centered=(0, 1))))
+        if LAST_GLOBAL_UPDATE:
+            parts.append(f"<footer>{ui(user_id, 'Обновлено:')} {update_time}</footer>")
+        rich = "".join(parts)
+    return Screen(text, rich)
 
 async def render_schedule(target_date, entity, is_teacher=False, user_id=None, is_home=False):
     text = await build_schedule_text(target_date, entity, is_teacher, user_id)
@@ -1765,11 +1907,10 @@ async def render_schedule(target_date, entity, is_teacher=False, user_id=None, i
     next_date = _shift_date(target_date, 1).strftime("%Y-%m-%d")
     builder.row(types.InlineKeyboardButton(text=B("« Пред. день"), callback_data=f"date:{prev_date}:{entity_encoded}"), types.InlineKeyboardButton(text=B("Выбрать дату"), callback_data=f"cal:{target_date.year}:{target_date.month}:{entity_encoded}"), types.InlineKeyboardButton(text=B("След. день »"), callback_data=f"date:{next_date}:{entity_encoded}"))
     builder.row(types.InlineKeyboardButton(text=B("К текущему"), callback_data=f"actual:{entity_encoded}"), types.InlineKeyboardButton(text=B("Обновить"), callback_data=f"refresh:{entity_encoded}"), types.InlineKeyboardButton(text=B("Обновить день"), callback_data=f"refresh_day:{target_date.strftime('%Y-%m-%d')}:{entity_encoded}"))
-    # на самом главном экране и в одном клике от него кнопка не нужна
-    show_home = is_teacher or entity != main_group
-    if not show_home and abs((target_date.date() - now_samara().date()).days) >= 2:
-        show_home = target_date.date() != (await get_actual_start_date(entity)).date()
-    if show_home and not is_home:
+    # «К текущему» и так ведёт на главный экран. Кнопка нужна только тем,
+    # у кого «К текущему» настроено на открытую группу или преподавателя.
+    other = is_teacher or entity != main_group
+    if other and user_id and get_user_flag(user_id, "actual_selected", False):
         builder.row(types.InlineKeyboardButton(text=B("Главное меню"), callback_data="home"))
     return text, builder.as_markup()
 
@@ -1811,6 +1952,8 @@ def _build_settings_root(user_id, entity_encoded):
     selected = get_user_flag(user_id, "actual_selected", False)
     kb.row(types.InlineKeyboardButton(text=(B("Кнопка «Неделя»: [Вкл]") if week_on else B("Кнопка «Неделя»: [Выкл]")), callback_data=f"flag:week_button:{entity_encoded}"))
     kb.row(types.InlineKeyboardButton(text=(B("«К текущему»: открытая") if selected else B("«К текущему»: основная")), callback_data=f"flag:actual_selected:{entity_encoded}"))
+    rich_view = get_user_flag(user_id, "rich_view", False)
+    kb.row(types.InlineKeyboardButton(text=(B("Красивый вид: [Вкл]") if rich_view else B("Красивый вид: [Выкл]")), callback_data=f"flag:rich_view:{entity_encoded}"))
     kb.row(*nav_buttons(user_id, f"back_settings:{entity_encoded}"))
     text = (
         f"<b>{B('Настройки')}</b>\n\n"
@@ -2016,7 +2159,7 @@ def _back_kb(user_id, back_cb, extra_rows=()):
 
 async def show(call, text, markup):
     try:
-        await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+        await edit_screen(call.message, text, markup)
     except TelegramBadRequest as e:
         if "message is not modified" not in e.message:
             raise
@@ -2040,6 +2183,11 @@ async def handle_page(call: CallbackQuery):
 async def handle_flag(call: CallbackQuery):
     _, name, entity_encoded = call.data.split(":", 2)
     user_id = call.from_user.id
+    if name == "rich_view" and not get_user_flag(user_id, name, False):
+        if not rich_available():
+            await call.answer("Красивый вид пока недоступен: на сервере старая версия aiogram.", show_alert=True)
+            return
+        await call.answer("Нужен свежий Telegram. В веб-версии и Telegram X такие сообщения не показываются.", show_alert=True)
     set_user_flag(user_id, name, not get_user_flag(user_id, name, name == "week_button"))
     await show(call, *_build_settings_root(user_id, entity_encoded))
     await call.answer()
@@ -2058,9 +2206,11 @@ async def handle_week(call: CallbackQuery):
     names = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб"]
     blocks = [f"<b>{ui(user_id, titles[offset])} · {html.escape(group, quote=False)}</b>\n"
               f"<i>{monday.strftime('%d.%m')} – {(monday + timedelta(days=5)).strftime('%d.%m')}</i>"]
+    rich = [f"<h3>{ui(user_id, titles[offset])} · {_esc(group)}</h3>",
+            f"<p><i>{monday.strftime('%d.%m')} – {(monday + timedelta(days=5)).strftime('%d.%m')}</i></p>"]
     for i in range(6):
         day = monday + timedelta(days=i)
-        lines = []
+        lines, rows = [], []
         for les in await get_schedule_for_date(day, group):
             subject = rofl_replace_subject(les['subject']) if distort else les['subject']
             note = les.get('note')
@@ -2072,11 +2222,22 @@ async def handle_week(call: CallbackQuery):
             if details:
                 line += f" · <i>{html.escape(details, quote=False)}</i>"
             lines.append(line)
+            rows.append([f"<code>{les['start_time'].strftime('%H:%M')}</code>",
+                         r_lines(f"<b>{_esc(subject)}</b>", f"<i>{_esc(les['teacher'])}</i>" if les.get('teacher') else "",
+                                 f"<i>{_esc(details)}</i>" if details else "")])
         body = "\n".join(lines) or f"<i>{ui(user_id, 'нет занятий')}</i>"
-        mark = " 📍" if day.date() == today.date() else ""
+        is_today = day.date() == today.date()
+        mark = f" · {ui(user_id, 'сегодня')}" if is_today else ""
         blocks.append(f"<b><u>{names[i]} · {day.strftime('%d.%m')}</u></b>{mark}\n<blockquote>{body}</blockquote>")
+        head = f"<b>{names[i]} · {day.strftime('%d.%m')}</b>{mark}"
+        if rows:
+            table = r_table([ui(user_id, "Время"), ui(user_id, "Пара")], rows, centered=(0,))
+            rich.append(r_details(f"{head} — {ui(user_id, 'пар')}: {len(rows)}", table, opened=is_today))
+        else:
+            rich.append(f"<p>{head} — {ui(user_id, 'нет занятий')}</p>")
     others = [types.InlineKeyboardButton(text=ui(user_id, titles[o]), callback_data=f"week:{o}:g:{group}") for o in (-1, 0, 1) if o != offset]
-    await show(call, "\n".join(blocks), _back_kb(user_id, f"date:{today.strftime('%Y-%m-%d')}:g:{group}", [others]))
+    text = Screen("\n".join(blocks), "".join(rich) if rich_on(user_id) else None)
+    await show(call, text, _back_kb(user_id, f"date:{today.strftime('%Y-%m-%d')}:g:{group}", [others]))
 
 def _parse_exam(summary: str, location: str):
     """('Биология', 'консультация', '107', '') из 'Биология (консультация) · 107' и '107'."""
@@ -2092,7 +2253,7 @@ def _parse_exam(summary: str, location: str):
             other.append(part)
     return subject, note or "", place, ", ".join(other)
 
-def _exam_events(group):
+def _exam_events(group, since=None):
     fetched_at, cal = get_ics_calendar(group)
     if cal is None:
         return None
@@ -2100,7 +2261,7 @@ def _exam_events(group):
         return []
     now = now_samara()
     found = set()
-    for ev in recurring_ical_events.of(cal).between(now, now + timedelta(days=240)):
+    for ev in recurring_ical_events.of(cal).between(since or now, now + timedelta(days=240)):
         summary = str(ev.get('SUMMARY', '')).strip()
         if not re.search(r'консульт|конс\.|экзамен|зач[её]т|квалификац', summary, re.IGNORECASE):
             continue
@@ -2113,12 +2274,46 @@ def _exam_events(group):
         found.add((start, summary, str(ev.get('LOCATION', '') or '').strip()))
     return sorted(found)
 
+def _exam_rich(user_id, group, events, distort):
+    """Все экзамены и консультации учебного года: ближайшие таблицами, прошедшие свёрнуты."""
+    today = now_samara().date()
+    week = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
+    upcoming, past, seen = {}, [], set()
+    for start, summary, location in events:
+        subject, note, place, other = _parse_exam(summary, location)
+        if (start, subject, note) in seen:
+            continue
+        seen.add((start, subject, note))
+        if distort:
+            subject, note = rofl_replace_subject(subject), rofl_replace_subject(note)
+        info = r_lines(f"<b>{_esc(subject)}</b>", f"<i>{_esc(note)}</i>" if note else "",
+                       _esc(fmt_cabinet(place)) if place else "", _esc(other) if other else "")
+        if start.date() < today:
+            past.append([start.strftime('%d.%m'), info])
+        else:
+            upcoming.setdefault(start.date(), []).append([f"<code>{start.strftime('%H:%M')}</code>", info])
+    parts = [f"<h3>{ui(user_id, 'Экзамены и консультации')}</h3>", f"<p><b>{_esc(group)}</b></p>"]
+    headers = [ui(user_id, "Время"), ui(user_id, "Предмет")]
+    for day, rows in list(upcoming.items())[:60]:
+        parts.append(f"<h5>{day.strftime('%d.%m')} · {ui(user_id, week[day.weekday()])}</h5>")
+        parts.append(r_table(headers, rows, centered=(0,)))
+    if not upcoming:
+        parts.append(f"<p>{ui(user_id, 'Впереди пока ничего нет.')}</p>")
+    if past:
+        table = r_table([ui(user_id, "Дата"), ui(user_id, "Предмет")], past[-100:], centered=(0,))
+        parts.append(r_details(f"{ui(user_id, 'Прошедшие')} ({len(past)})", table))
+    return "".join(parts)
+
 @dp.callback_query(F.data.startswith("exam:"))
 async def handle_exams(call: CallbackQuery):
     group = call.data.split(":", 1)[1]
     user_id = call.from_user.id
     await call.answer(ui(user_id, "Загружаю..."))
-    events = await asyncio.to_thread(_exam_events, group)
+    now = now_samara()
+    year_start = datetime(now.year if now.month >= 8 else now.year - 1, 9, 1, tzinfo=SAMARA_TZ)
+    everything = await asyncio.to_thread(_exam_events, group, year_start)
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    events = None if everything is None else [e for e in everything if e[0] >= today]
     distort = get_user_rofl_subjects(user_id)
     text = f"<b>{ui(user_id, 'Экзамены и консультации')} · {html.escape(group, quote=False)}</b>"
     if events is None:
@@ -2149,7 +2344,8 @@ async def handle_exams(call: CallbackQuery):
             break
         text += block
     back = f"pg:exam:{group_page(group)}:g:{get_user_main_group(user_id)}"
-    await show(call, text, _back_kb(user_id, back))
+    rich = _exam_rich(user_id, group, everything, distort) if everything and rich_on(user_id) else None
+    await show(call, Screen(text, rich), _back_kb(user_id, back))
 
 def _teacher_today(surname):
     """Пары преподавателя за сегодня из общей страницы дня, без лишних запросов."""
@@ -2179,6 +2375,7 @@ async def handle_where(call: CallbackQuery):
     elif not rows:
         lines.append(ui(user_id, "Пар в расписании нет."))
     next_shown = False
+    table = []
     for (start, end, place), groups in rows or []:
         running = start <= now_time < end
         mark = "●" if running else ("×" if end <= now_time else "○")
@@ -2191,8 +2388,18 @@ async def handle_where(call: CallbackQuery):
             line += "\n   " + _countdown("начало", start, user_id)
             next_shown = True
         lines.append(line)
+        when = ""
+        if running:
+            when = _countdown("конец", end, user_id)
+        elif "начало" in line or "начяло" in line:
+            when = _countdown("начало", start, user_id)
+        table.append([f"{mark}<br/><code>{start.strftime('%H:%M')}</code><br/><code>{end.strftime('%H:%M')}</code>",
+                      r_lines(f"<b>{_esc(place)}</b>", f"<i>{_esc(', '.join(groups))}</i>", when)])
     back = f"pg:where:0:g:{get_user_main_group(user_id)}"
-    await show(call, "\n".join(lines), _back_kb(user_id, back))
+    rich = None
+    if table and rich_on(user_id):
+        rich = f"<h3>{_esc(surname)} {ui(user_id, 'сегодня')}</h3>" + r_table([ui(user_id, "Время"), ui(user_id, "Где")], table, centered=(0,))
+    await show(call, Screen("\n".join(lines), rich), _back_kb(user_id, back))
 
 @dp.callback_query(F.data.startswith("ical:"))
 async def handle_ical(call: CallbackQuery):
@@ -2350,7 +2557,7 @@ async def cmd_start(message: types.Message):
     main_group = get_user_main_group(user_id)
     actual_date = await get_actual_start_date(main_group, False)
     text, markup = await render_schedule(actual_date, main_group, False, user_id=user_id, is_home=True)
-    msg = await message.answer(text, reply_markup=markup, parse_mode="HTML")
+    msg = await send_screen(message.chat.id, text, markup)
     ACTIVE_MESSAGES[user_id] = {'msg_id': msg.message_id, 'entity': main_group, 'is_teacher': False, 'date_str': actual_date.strftime("%Y-%m-%d"), 'is_home': True}
     save_state()
 
@@ -2421,16 +2628,6 @@ async def cmd_checknew(message: types.Message):
     else:
         await message.reply("Новых или изменённых пар не найдено.")
 
-@dp.message(Command("groups"))
-async def cmd_groups(message: types.Message):
-    if message.from_user.id != OWNER_ID:
-        return
-    await message.reply("Перечитываю списки с сайта...")
-    report, page = await asyncio.to_thread(refresh_directory)
-    await message.reply(f"Всего групп: {len(GROUPS)}, преподавателей: {len(TEACHERS)}\n" + "\n".join(report))
-    if page:
-        await message.answer_document(types.BufferedInputFile(page.encode("utf-8"), filename="ipek_page.html"),
-                                      caption="Код страницы. Если групп мало, перешли этот файл разработчику.")
 
 @dp.callback_query(F.data == "ignore")
 async def ignore_cb(call: CallbackQuery):
@@ -2443,7 +2640,7 @@ async def handle_home(call: CallbackQuery):
     main_group = get_user_main_group(user_id)
     actual_date = await get_actual_start_date(main_group, False)
     text, markup = await render_schedule(actual_date, main_group, False, user_id=user_id, is_home=True)
-    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await edit_screen(call.message, text, markup)
     ACTIVE_MESSAGES[user_id] = {'msg_id': call.message.message_id, 'entity': main_group, 'is_teacher': False, 'date_str': actual_date.strftime("%Y-%m-%d"), 'is_home': True}
     save_state()
     await call.answer()
@@ -2453,7 +2650,7 @@ async def handle_more_menu(call: CallbackQuery):
     register_user(call.from_user.id, save=True)
     entity_encoded = call.data.split(":", 1)[1]
     text, markup = await render_more_menu(call.from_user.id, entity_encoded)
-    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await edit_screen(call.message, text, markup)
     await call.answer()
 
 @dp.callback_query(F.data.startswith("inline_help:"))
@@ -2461,7 +2658,7 @@ async def handle_inline_help(call: CallbackQuery):
     register_user(call.from_user.id, save=True)
     entity_encoded = call.data.split(":", 1)[1]
     text, markup = await render_inline_help(call.from_user.id, entity_encoded)
-    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await edit_screen(call.message, text, markup)
     await call.answer()
 
 @dp.callback_query(F.data.startswith("grp:"))
@@ -2473,7 +2670,7 @@ async def handle_group_select(call: CallbackQuery):
     main_group = get_user_main_group(user_id)
     is_home = (group == main_group)
     text, markup = await render_schedule(today, group, False, user_id=user_id, is_home=is_home)
-    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await edit_screen(call.message, text, markup)
     ACTIVE_MESSAGES[user_id] = {'msg_id': call.message.message_id, 'entity': group, 'is_teacher': False, 'date_str': today.strftime("%Y-%m-%d"), 'is_home': is_home}
     save_state()
     await call.answer()
@@ -2485,7 +2682,7 @@ async def handle_teach_select(call: CallbackQuery):
     today = now_samara()
     user_id = call.from_user.id
     text, markup = await render_schedule(today, teach, True, user_id=user_id, is_home=False)
-    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await edit_screen(call.message, text, markup)
     ACTIVE_MESSAGES[user_id] = {'msg_id': call.message.message_id, 'entity': teach, 'is_teacher': True, 'date_str': today.strftime("%Y-%m-%d"), 'is_home': False}
     save_state()
     await call.answer()
@@ -2501,7 +2698,7 @@ async def handle_date_select(call: CallbackQuery):
     main_group = get_user_main_group(user_id)
     is_home = (not is_teacher and entity == main_group and date_str == now_samara().strftime("%Y-%m-%d"))
     text, markup = await render_schedule(target_date, entity, is_teacher, user_id=user_id, is_home=is_home)
-    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await edit_screen(call.message, text, markup)
     ACTIVE_MESSAGES[user_id] = {'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher, 'date_str': date_str, 'is_home': is_home}
     save_state()
     await call.answer()
@@ -2529,7 +2726,7 @@ async def handle_calendar(call: CallbackQuery):
     register_user(call.from_user.id, save=True)
     _, year, month, entity_encoded = call.data.split(":", 3)
     text, markup = await render_calendar(int(year), int(month), entity_encoded, call.from_user.id)
-    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await edit_screen(call.message, text, markup)
     await call.answer()
 
 @dp.callback_query(F.data.startswith("list_grp"))
@@ -2562,7 +2759,7 @@ async def handle_refresh(call: CallbackQuery):
         text = f"<b>{ui(uid, 'Подтверждение')}</b>\n\n{ui(uid, 'Кэш обновлялся недавно (осталось ждать')} {wait_mins} мин.).\n{ui(uid, 'Точно обновить данные с сайта?')}"
         kb = InlineKeyboardBuilder()
         kb.row(types.InlineKeyboardButton(text=ui(uid, "Да, обновить"), callback_data=f"confirm:{entity_encoded}"), types.InlineKeyboardButton(text=ui(uid, "Отмена"), callback_data=f"cancel:{entity_encoded}"))
-        await call.message.edit_text(text, reply_markup=kb.as_markup(), parse_mode="HTML")
+        await edit_screen(call.message, text, kb.as_markup())
         await call.answer()
         return
     await call.answer(ui(call.from_user.id, "Запускаю глобальное обновление..."))
@@ -2599,7 +2796,7 @@ async def handle_refresh_day(call: CallbackQuery):
     main_group = get_user_main_group(user_id)
     is_home = (not is_teacher and entity == main_group and date_str == now_samara().strftime("%Y-%m-%d"))
     text, markup = await render_schedule(target_date, entity, is_teacher, user_id=user_id, is_home=is_home)
-    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await edit_screen(call.message, text, markup)
     ACTIVE_MESSAGES[user_id] = {'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher, 'date_str': date_str, 'is_home': is_home}
     save_state()
 
@@ -2620,7 +2817,7 @@ async def handle_confirm_day(call: CallbackQuery):
     main_group = get_user_main_group(user_id)
     is_home = (not is_teacher and entity == main_group and date_str == now_samara().strftime("%Y-%m-%d"))
     text, markup = await render_schedule(target_date, entity, is_teacher, user_id=user_id, is_home=is_home)
-    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await edit_screen(call.message, text, markup)
     ACTIVE_MESSAGES[user_id] = {'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher, 'date_str': date_str, 'is_home': is_home}
     save_state()
 
@@ -2640,7 +2837,7 @@ async def handle_cancel_refresh(call: CallbackQuery):
     main_group = get_user_main_group(user_id)
     is_home = (not is_teacher and entity == main_group and date_str == now_samara().strftime("%Y-%m-%d"))
     text, markup = await render_schedule(target_date, entity, is_teacher, user_id=user_id, is_home=is_home)
-    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await edit_screen(call.message, text, markup)
     await call.answer(ui(call.from_user.id, "Отменено"))
 
 @dp.callback_query(F.data.startswith("settings:"))
@@ -2648,7 +2845,7 @@ async def handle_settings(call: CallbackQuery):
     register_user(call.from_user.id, save=True)
     entity_encoded = call.data.split(":", 1)[1]
     text, markup = await render_settings_root(call.from_user.id, entity_encoded)
-    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await edit_screen(call.message, text, markup)
     await call.answer()
 
 @dp.callback_query(F.data.startswith("settings_main:"))
@@ -2672,7 +2869,7 @@ async def handle_settings_rofl(call: CallbackQuery):
     register_user(call.from_user.id, save=True)
     entity_encoded = call.data.split(":", 1)[1]
     text, markup = await render_settings_rofl(call.from_user.id, entity_encoded)
-    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await edit_screen(call.message, text, markup)
     await call.answer()
 
 @dp.callback_query(F.data.startswith("toggle_extra:"))
@@ -2725,7 +2922,7 @@ async def handle_toggle_notif_settings(call: CallbackQuery):
     new_state = "включены" if not current else "выключены"
     await call.answer(f"Уведомления {new_state}", show_alert=True)
     text, markup = await render_settings_root(user_id, entity_encoded)
-    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await edit_screen(call.message, text, markup)
 
 @dp.callback_query(F.data.startswith("toggle_hide_quick:"))
 async def handle_toggle_hide_quick(call: CallbackQuery):
@@ -2736,7 +2933,7 @@ async def handle_toggle_hide_quick(call: CallbackQuery):
     set_user_hide_quick_groups(user_id, not current)
     await call.answer(ui(call.from_user.id, "Быстрые группы скрыты") if not current else "Быстрые группы показаны", show_alert=True)
     text, markup = await render_settings_root(user_id, entity_encoded)
-    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await edit_screen(call.message, text, markup)
 
 @dp.callback_query(F.data.startswith("toggle_rofl:"))
 async def handle_toggle_rofl(call: CallbackQuery):
@@ -2747,7 +2944,7 @@ async def handle_toggle_rofl(call: CallbackQuery):
     set_user_rofl_mode(user_id, not current)
     await call.answer(ui(call.from_user.id, "Рофлрежим переключен"), show_alert=True)
     text, markup = await render_settings_rofl(user_id, entity_encoded)
-    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await edit_screen(call.message, text, markup)
 
 @dp.callback_query(F.data.startswith("toggle_rofl_pairs:"))
 async def handle_toggle_rofl_pairs(call: CallbackQuery):
@@ -2761,7 +2958,7 @@ async def handle_toggle_rofl_pairs(call: CallbackQuery):
     set_user_rofl_pairs(user_id, not current)
     await call.answer(ui(call.from_user.id, "Рофлорежим для пар переключен"), show_alert=True)
     text, markup = await render_settings_rofl(user_id, entity_encoded)
-    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await edit_screen(call.message, text, markup)
 
 @dp.callback_query(F.data.startswith("back_settings:"))
 async def handle_back_settings(call: CallbackQuery):
@@ -2774,7 +2971,7 @@ async def handle_back_settings(call: CallbackQuery):
     main_group = get_user_main_group(user_id)
     is_home = (not is_teacher and entity == main_group)
     text, markup = await render_schedule(today, entity, is_teacher, user_id=user_id, is_home=is_home)
-    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await edit_screen(call.message, text, markup)
     ACTIVE_MESSAGES[user_id] = {'msg_id': call.message.message_id, 'entity': entity, 'is_teacher': is_teacher, 'date_str': today.strftime("%Y-%m-%d"), 'is_home': is_home}
     save_state()
     await call.answer()
@@ -2784,7 +2981,7 @@ async def handle_toggle_notif(call: CallbackQuery):
     register_user(call.from_user.id, save=True)
     entity_encoded = call.data.split(":", 2)[2]
     text, markup = await render_settings_root(call.from_user.id, entity_encoded)
-    await call.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    await edit_screen(call.message, text, markup)
     await call.answer(ui(call.from_user.id, "Уведомления теперь в настройках"))
 
 PERIOD_NAMES = {"s1": "1 семестр", "s2": "2 семестр"}
@@ -2796,6 +2993,49 @@ async def handle_rem_menu(call: CallbackQuery):
     entity_encoded = parts[1] if len(parts) > 1 and ":" in parts[1] else f"g:{get_user_main_group(call.from_user.id)}"
     await show(call, *render_picker(call.from_user.id, "rem", 0, entity_encoded))
     await call.answer()
+
+def _rem_rich(user_id, group, period_title, data, totals):
+    rofl_subjects = get_user_rofl_subjects(user_id)
+    def value(x):
+        return "—" if x is None else x
+    parts = [f"<h3>{ui(user_id, 'Оставшиеся пары')}</h3>", f"<p><i>{_esc(group)} · {period_title}</i></p>"]
+    if totals and totals.get('passed_pairs') is not None and totals.get('passed_hours') is not None:
+        plan = f" / {totals['plan_hours']}" if totals.get('plan_hours') else ""
+        parts.append(f"<p>{ui(user_id, 'Итого')}: <b>{totals['passed_pairs']} {ui(user_id, 'пар')} · {totals['passed_hours']}{plan} ч</b></p>")
+    rows, blocks = [], []
+    for item in data[:80]:
+        subject = rofl_replace_subject(item['subject']) if rofl_subjects else item['subject']
+        if item.get('subgroup'):
+            subject += f" ({item['subgroup']})"
+        status = item.get('plan_status')
+        if status == 'done':
+            left = ui(user_id, "план выполнен")
+        elif status == 'future':
+            left = ui(user_id, "план набран с будущими парами")
+        else:
+            left = f"{value(item.get('left_pairs'))}"
+        rows.append([f"<b>{_esc(subject)}</b>", value(item.get('passed_pairs')), left, value(item.get('ahead_pairs'))])
+        body = []
+        if item.get('passed_hours') is not None and item.get('plan_hours'):
+            body.append(f"<p><code>{item['passed_hours']}/{item['plan_hours']} ч</code> {_progress_bar(item['passed_hours'], item['plan_hours'])}</p>")
+        if item.get('left_hours') is not None:
+            body.append(f"<p>{ui(user_id, 'осталось')}: <b>{item['left_hours']} ч</b></p>")
+        body.append(f"<p>{ui(user_id, 'последняя')}: <code>{item.get('last_passed') or '—'}</code></p>")
+        months = {}
+        pairs = item.get('dates_pairs') or {}
+        for d in sorted(set(item.get('dates') or [])):
+            months.setdefault((d.year, d.month), []).append(f"{d.day}·{pairs[d]}" if pairs.get(d) else str(d.day))
+        if months:
+            body.append(r_table([ui(user_id, "Месяц"), ui(user_id, "Числа")],
+                                [[ui(user_id, MONTH_NAMES_NOM[m - 1]), ", ".join(days)] for (_, m), days in months.items()]))
+        blocks.append(r_details(_esc(subject), "".join(body)))
+    if rows:
+        parts.append(r_table([ui(user_id, "Предмет"), ui(user_id, "Было"), ui(user_id, "Осталось"), ui(user_id, "Впереди")], rows, centered=(1, 2, 3)))
+        parts.append(f"<h5>{ui(user_id, 'Подробно')}</h5>")
+        parts += blocks
+    else:
+        parts.append(f"<p>{ui(user_id, 'Пока пусто')}</p>")
+    return "".join(parts)
 
 @dp.callback_query(F.data.startswith("rem_show:"))
 async def handle_rem_show(call: CallbackQuery):
@@ -2913,7 +3153,9 @@ async def handle_rem_show(call: CallbackQuery):
     kb.row(*period_btns)
     kb.row(types.InlineKeyboardButton(text=("Другая група" if rofl else "Другая группа"), callback_data=f"rem_menu:g:{group}"))
     kb.row(*nav_buttons(call.from_user.id, f"rem_menu:g:{group}"))
-    await call.message.edit_text("\n".join(lines), reply_markup=kb.as_markup(), parse_mode="HTML")
+    uid = call.from_user.id
+    rich = _rem_rich(uid, group, period_title, data, totals) if rich_on(uid) else None
+    await edit_screen(call.message, Screen("\n".join(lines), rich), kb.as_markup())
 
 @dp.callback_query(F.data.startswith("rem_subj:"))
 async def handle_rem_subj(call: CallbackQuery):
@@ -3006,7 +3248,7 @@ async def handle_rem_subj(call: CallbackQuery):
     if row:
         kb.row(*row)
     kb.row(*nav_buttons(call.from_user.id, f"rem_show:{group}:{period}", [types.InlineKeyboardButton(text=("К списку приподов" if rofl else "К списку предметов"), callback_data=f"rem_show:{group}:{period}")]))
-    await call.message.edit_text("\n".join(lines), reply_markup=kb.as_markup(), parse_mode="HTML")
+    await edit_screen(call.message, "\n".join(lines), kb.as_markup())
 
 @dp.callback_query(F.data.startswith("rem_date:"))
 async def handle_rem_date(call: CallbackQuery):
@@ -3018,7 +3260,7 @@ async def handle_rem_date(call: CallbackQuery):
     text = await build_schedule_text(target_date, group, False, call.from_user.id)
     kb = InlineKeyboardBuilder()
     kb.row(*nav_buttons(call.from_user.id, f"rem_subj:{group}:{period}:{idx_str}", [types.InlineKeyboardButton(text=("К списку приподов" if rofl else "К списку предметов"), callback_data=f"rem_show:{group}:{period}")]))
-    await call.message.edit_text(text, reply_markup=kb.as_markup(), parse_mode="HTML")
+    await edit_screen(call.message, text, kb.as_markup())
 
 async def main():
     logging.info("Бот запущен. Загружаю кэш...")
