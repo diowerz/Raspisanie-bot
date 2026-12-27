@@ -71,7 +71,7 @@ ICS_PARSED_CACHE = {}
 PAGE_CACHE = {}
 CACHE_TS = {}
 NOTIFIED = {}               # то, о чём уже сообщали: {(группа, дата): [пары]}
-PARSER_VERSION = 2
+PARSER_VERSION = 3
 NOTIFIED_GROUPS = set()     # группы, для которых уже есть точка отсчёта
 FETCH_LOCKS = {}
 FETCH_LOCKS_GUARD = threading.Lock()
@@ -439,7 +439,8 @@ ROFL_REPLACEMENTS = {
     "понедельник": "понидельник", "вторник": "фторник", "среда": "срида", "четверг": "читверг",
     "пятница": "питница", "суббота": "субота", "воскресенье": "васкрисенье",
 
-    "Красивый вид": "Красивай вид", "Время": "Вримя", "Предмет": "Придмет", "Где": "Гди",
+    "Красивый вид": "Красивай вид", "Выбери, где показывать таблицы.": "Выбири, гди паказывать таблецы.",
+    "Если сообщения перестали показываться, отправь": "Если саабщения пирестали паказываца, атправь", "Расписание на день": "Расписане на динь", "Время": "Вримя", "Предмет": "Придмет", "Где": "Гди",
     "Впереди пока ничего нет.": "Впириди пака пуста.", "Прошедшие": "Пратухшие", "Дата": "Дята", "Месяц": "Месиц",
     "Числа": "Чисила", "Подробно": "Падробна", "Было": "Была", "Осталось": "Асталось", "Впереди": "Фпириди",
     "Где препод сейчас: выберите фамилию": "Гди припод ща: выбери фамилею",
@@ -916,6 +917,8 @@ def fetch_day_data_sync(d, entity, is_teacher=False, max_age=PAGE_TTL, ics_age=I
             else:
                 merged.append(item)
         for i, les in enumerate(merged):
+            if les.get('teacher') and " / " in les['teacher']:
+                les['teacher'] = re.sub(r'\s*\(п/гр[^)]*\)', '', les['teacher'])
             if base == 0:
                 les['display_num'] = "0"
             else:
@@ -1729,8 +1732,12 @@ class Screen(str):
 def rich_available() -> bool:
     return hasattr(types, "InputRichMessage")     # нужен aiogram 3.29.1 или новее
 
-def rich_on(user_id) -> bool:
-    return bool(user_id) and rich_available() and get_user_flag(user_id, "rich_view", False)
+RICH_PARTS = (("rich_day", "Расписание на день"), ("rich_week", "Неделя"), ("rich_exam", "Экзамены и консультации"),
+              ("rich_rem", "Оставшиеся пары"), ("rich_where", "Где препод сейчас"))
+
+def rich_on(user_id, part: str) -> bool:
+    return (bool(user_id) and rich_available() and get_user_flag(user_id, "rich_view", False)
+            and get_user_flag(user_id, part, True))
 
 def _esc(value) -> str:
     return html.escape(str(value), quote=False)
@@ -1860,7 +1867,7 @@ async def build_schedule_text(target_date, entity, is_teacher=False, user_id=Non
         upd_label = "Обновлено:" if not rofl else rofl_replace("Обновлено:")
         text += f"<i>{upd_label} <code>{update_time}</code></i>"
     rich = None
-    if rich_on(user_id):
+    if rich_on(user_id, "rich_day"):
         title = ui(user_id, "Расписание на") + " " + (rofl_replace(date_str) if rofl else date_str)
         parts = [f"<h3>{title}</h3>", f"<p>{ui(user_id, type_str)}: <b>{_esc(entity)}</b></p>"]
         if rows:
@@ -1951,7 +1958,7 @@ def _build_settings_root(user_id, entity_encoded):
     kb.row(types.InlineKeyboardButton(text=(B("Кнопка «Неделя»: [Вкл]") if week_on else B("Кнопка «Неделя»: [Выкл]")), callback_data=f"flag:week_button:{entity_encoded}"))
     kb.row(types.InlineKeyboardButton(text=(B("«К текущему»: открытая") if selected else B("«К текущему»: основная")), callback_data=f"flag:actual_selected:{entity_encoded}"))
     rich_view = get_user_flag(user_id, "rich_view", False)
-    kb.row(types.InlineKeyboardButton(text=(B("Красивый вид: [Вкл]") if rich_view else B("Красивый вид: [Выкл]")), callback_data=f"flag:rich_view:{entity_encoded}"))
+    kb.row(types.InlineKeyboardButton(text=(B("Красивый вид: [Вкл]") if rich_view else B("Красивый вид: [Выкл]")), callback_data=f"richmenu:{entity_encoded}"))
     kb.row(*nav_buttons(user_id, f"back_settings:{entity_encoded}"))
     text = (
         f"<b>{B('Настройки')}</b>\n\n"
@@ -2177,15 +2184,40 @@ async def handle_page(call: CallbackQuery):
     await show(call, *render_picker(call.from_user.id, kind, page, entity_encoded))
     await call.answer()
 
+def render_rich_menu(user_id, entity_encoded):
+    enabled = get_user_flag(user_id, "rich_view", False)
+    kb = InlineKeyboardBuilder()
+    kb.row(types.InlineKeyboardButton(text=ui(user_id, "Красивый вид: [Вкл]" if enabled else "Красивый вид: [Выкл]"), callback_data=f"rich:rich_view:{entity_encoded}"))
+    if enabled:
+        for flag, name in RICH_PARTS:
+            state = "[Вкл]" if get_user_flag(user_id, flag, True) else "[Выкл]"
+            kb.row(types.InlineKeyboardButton(text=ui(user_id, f"{name}: {state}"), callback_data=f"rich:{flag}:{entity_encoded}"))
+    kb.row(*nav_buttons(user_id, f"settings:{entity_encoded}"))
+    text = (f"<b>{ui(user_id, 'Красивый вид')}</b>\n\n{ui(user_id, 'Выбери, где показывать таблицы.')}\n"
+            f"{ui(user_id, 'Если сообщения перестали показываться, отправь')} /view")
+    return text, kb.as_markup()
+
+@dp.callback_query(F.data.startswith("richmenu:"))
+async def handle_rich_menu(call: CallbackQuery):
+    await show(call, *render_rich_menu(call.from_user.id, call.data.split(":", 1)[1]))
+    await call.answer()
+
+@dp.callback_query(F.data.startswith("rich:"))
+async def handle_rich_toggle(call: CallbackQuery):
+    _, flag, entity_encoded = call.data.split(":", 2)
+    user_id = call.from_user.id
+    default = flag != "rich_view"
+    if flag == "rich_view" and not get_user_flag(user_id, flag, False) and not rich_available():
+        await call.answer("Красивый вид пока недоступен: на сервере старая версия aiogram.", show_alert=True)
+        return
+    set_user_flag(user_id, flag, not get_user_flag(user_id, flag, default))
+    await show(call, *render_rich_menu(user_id, entity_encoded))
+    await call.answer()
+
 @dp.callback_query(F.data.startswith("flag:"))
 async def handle_flag(call: CallbackQuery):
     _, name, entity_encoded = call.data.split(":", 2)
     user_id = call.from_user.id
-    if name == "rich_view" and not get_user_flag(user_id, name, False):
-        if not rich_available():
-            await call.answer("Красивый вид пока недоступен: на сервере старая версия aiogram.", show_alert=True)
-            return
-        await call.answer("Нужен свежий Telegram. Если расписание перестало показываться, отправь команду /view.", show_alert=True)
     set_user_flag(user_id, name, not get_user_flag(user_id, name, name == "week_button"))
     await show(call, *_build_settings_root(user_id, entity_encoded))
     await call.answer()
@@ -2234,7 +2266,7 @@ async def handle_week(call: CallbackQuery):
         else:
             rich.append(f"<p>{head} — {ui(user_id, 'нет занятий')}</p>")
     others = [types.InlineKeyboardButton(text=ui(user_id, titles[o]), callback_data=f"week:{o}:g:{group}") for o in (-1, 0, 1) if o != offset]
-    text = Screen("\n".join(blocks), "".join(rich) if rich_on(user_id) else None)
+    text = Screen("\n".join(blocks), "".join(rich) if rich_on(user_id, "rich_week") else None)
     await show(call, text, _back_kb(user_id, f"date:{today.strftime('%Y-%m-%d')}:g:{group}", [others]))
 
 def _parse_exam(summary: str, location: str):
@@ -2342,7 +2374,7 @@ async def handle_exams(call: CallbackQuery):
             break
         text += block
     back = f"pg:exam:{group_page(group)}:g:{get_user_main_group(user_id)}"
-    rich = _exam_rich(user_id, group, everything, distort) if everything and rich_on(user_id) else None
+    rich = _exam_rich(user_id, group, everything, distort) if everything and rich_on(user_id, "rich_exam") else None
     await show(call, Screen(text, rich), _back_kb(user_id, back))
 
 def _teacher_today(surname):
@@ -2395,7 +2427,7 @@ async def handle_where(call: CallbackQuery):
                       r_lines(f"<b>{_esc(place)}</b>", f"<i>{_esc(', '.join(groups))}</i>", when)])
     back = f"pg:where:0:g:{get_user_main_group(user_id)}"
     rich = None
-    if table and rich_on(user_id):
+    if table and rich_on(user_id, "rich_where"):
         rich = f"<h3>{_esc(surname)} {ui(user_id, 'сегодня')}</h3>" + r_table([ui(user_id, "Время"), ui(user_id, "Где")], table, centered=(0,))
     await show(call, Screen("\n".join(lines), rich), _back_kb(user_id, back))
 
@@ -3174,7 +3206,7 @@ async def handle_rem_show(call: CallbackQuery):
     kb.row(types.InlineKeyboardButton(text=("Другая група" if rofl else "Другая группа"), callback_data=f"rem_menu:g:{group}"))
     kb.row(*nav_buttons(call.from_user.id, f"rem_menu:g:{group}"))
     uid = call.from_user.id
-    rich = _rem_rich(uid, group, period_title, data, totals) if rich_on(uid) else None
+    rich = _rem_rich(uid, group, period_title, data, totals) if rich_on(uid, "rich_rem") else None
     await edit_screen(call.message, Screen("\n".join(lines), rich), kb.as_markup())
 
 @dp.callback_query(F.data.startswith("rem_subj:"))
