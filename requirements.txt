@@ -5,3 +5,4 @@ urllib3
 pysocks
 icalendar
 recurring-ical-events
+lxml
