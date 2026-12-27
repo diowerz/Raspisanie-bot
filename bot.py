@@ -900,10 +900,12 @@ def _slot_lessons(container, is_teacher):
 
 def _join(match, item, field, separator):
     value = item.get(field)
+    if not value:
+        return                     # у второй подгруппы этого поля нет, добавлять нечего
     current = match.get(field) or ""
     present = value in current if field == "note" else value in current.split(separator)
-    if value and value != current and not present:
-        match[field] = f"{match[field]}{separator}{value}" if match.get(field) else value
+    if value != current and not present:
+        match[field] = f"{current}{separator}{value}" if current else value
 
 def _merge_lessons(raw, is_teacher):
     """Склеивает подгруппы одной пары и нумерует «окна» внутри слота."""
