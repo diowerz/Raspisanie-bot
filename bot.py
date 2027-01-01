@@ -365,6 +365,9 @@ def load_directory():
 API_FILE = os.path.join(DATA_DIR, 'api.json')
 API_LOCK = threading.Lock()
 API_DATA = {"max": "", "checked": 0, "days": {}}     # days: дата -> {"updated": unix, "groups": {группа: [пары]}}
+API_ARCHIVE = {}        # прошедшие дни по запросу (?from=...), только в памяти
+API_BUDGET = []         # когда ради таких запросов ходили на сайт
+API_BUDGET_PER_HOUR = 30    # API открытое: чужие запросы не должны довести до бана по IP
 API_SUBGROUP = re.compile(r'\s*\(?(п/гр\s*[\d, ]*\d)\)?')
 
 def _api_lesson(lesson) -> dict:
@@ -404,7 +407,13 @@ def api_collect(soup, date_str):
                 groups[key] = lessons
     today = datetime.now(SAMARA_TZ).strftime("%Y-%m-%d")
     with API_LOCK:
-        API_DATA["days"][date_str] = {"updated": int(time.time()), "groups": groups}
+        entry = {"updated": int(time.time()), "groups": groups}
+        if date_str < today:
+            API_ARCHIVE[date_str] = entry
+            while len(API_ARCHIVE) > 40:
+                del API_ARCHIVE[next(iter(API_ARCHIVE))]
+        else:
+            API_DATA["days"][date_str] = entry
         for old in [d for d in API_DATA["days"] if d < today]:
             del API_DATA["days"][old]
         _write_json(API_FILE, API_DATA)
@@ -414,13 +423,47 @@ def api_load():
     if isinstance(data.get("days"), dict):
         API_DATA.update(data)
 
+def _api_dates(start: str, today) -> list:
+    """7 дней начиная со start без воскресений. Пусто, если дата неверная или слишком далёкая."""
+    try:
+        first = datetime.strptime(start, "%Y-%m-%d").date()
+    except ValueError:
+        return []
+    if not -200 <= (first - today).days <= 14:
+        return []
+    days = [first + timedelta(days=i) for i in range(7)]
+    return [d.strftime("%Y-%m-%d") for d in days if d.weekday() != 6]
+
+async def _api_fetch(dates: list):
+    """Догружает с сайта только те даты, которых ещё нет, и не чаще лимита."""
+    now_ts = time.time()
+    API_BUDGET[:] = [t for t in API_BUDGET if now_ts - t < 3600]
+    missing = [d for d in dates if d not in API_ARCHIVE and d not in API_DATA["days"]]
+    missing = missing[:max(0, API_BUDGET_PER_HOUR - len(API_BUDGET))]
+    API_BUDGET.extend([now_ts] * len(missing))
+    sem = asyncio.Semaphore(3)
+    async def load(d):
+        async with sem:
+            soup = await asyncio.to_thread(get_day_page, day_url(d), 6 * 3600)
+            if soup is not None and d not in API_ARCHIVE:
+                api_collect(soup, d)        # страница могла прийти из кэша бота
+    await asyncio.gather(*[load(d) for d in missing], return_exceptions=True)
+
 async def handle_api(request):
-    """GET /api/schedule            все группы
-    GET /api/schedule?group=И-26-1  одна группа"""
+    """GET /api/schedule                      все группы, с сегодняшнего дня
+    GET /api/schedule?group=И-26-1            одна группа
+    GET /api/schedule?group=И-26-1&from=2026-10-23   неделя с этой даты (для проверки)"""
     wanted = _normalize_group(request.query.get("group", ""))
     today = now_samara().strftime("%Y-%m-%d")
+    dates = _api_dates(request.query.get("from", ""), now_samara().date())
+    if dates:
+        await _api_fetch(dates)
     with API_LOCK:
-        days = {d: v for d, v in sorted(API_DATA["days"].items()) if d >= today}
+        if dates:
+            known = {**API_ARCHIVE, **API_DATA["days"]}
+            days = {d: known[d] for d in dates if d in known}
+        else:
+            days = {d: v for d, v in sorted(API_DATA["days"].items()) if d >= today}
         published, checked = API_DATA["max"], API_DATA["checked"]
     if wanted:
         days = {d: {"updated": v["updated"], "groups": {wanted: v["groups"].get(wanted, [])}}
