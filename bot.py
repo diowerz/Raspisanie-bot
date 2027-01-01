@@ -365,7 +365,7 @@ def load_directory():
 API_FILE = os.path.join(DATA_DIR, 'api.json')
 API_LOCK = threading.Lock()
 API_DATA = {"max": "", "checked": 0, "days": {}}     # days: дата -> {"updated": unix, "groups": {группа: [пары]}}
-API_ARCHIVE = {}        # прошедшие дни по запросу (?from=...), только в памяти
+API_ARCHIVE = {}        # прошедшие дни по запросу (?date=...), только в памяти
 API_BUDGET = []         # когда ради таких запросов ходили на сайт
 API_BUDGET_PER_HOUR = 30    # API открытое: чужие запросы не должны довести до бана по IP
 API_SUBGROUP = re.compile(r'\s*\(?(п/гр\s*[\d, ]*\d)\)?')
@@ -423,16 +423,15 @@ def api_load():
     if isinstance(data.get("days"), dict):
         API_DATA.update(data)
 
-def _api_dates(start: str, today) -> list:
-    """7 дней начиная со start без воскресений. Пусто, если дата неверная или слишком далёкая."""
+def _api_date(text: str, today) -> list:
+    """Один запрошенный день. Пусто: воскресенье, неверная или слишком далёкая дата."""
     try:
-        first = datetime.strptime(start, "%Y-%m-%d").date()
+        d = datetime.strptime(text, "%Y-%m-%d").date()
     except ValueError:
         return []
-    if not -200 <= (first - today).days <= 14:
+    if not -200 <= (d - today).days <= 14 or d.weekday() == 6:
         return []
-    days = [first + timedelta(days=i) for i in range(7)]
-    return [d.strftime("%Y-%m-%d") for d in days if d.weekday() != 6]
+    return [d.strftime("%Y-%m-%d")]
 
 async def _api_fetch(dates: list):
     """Догружает с сайта только те даты, которых ещё нет, и не чаще лимита."""
@@ -452,14 +451,15 @@ async def _api_fetch(dates: list):
 async def handle_api(request):
     """GET /api/schedule                      все группы, с сегодняшнего дня
     GET /api/schedule?group=И-26-1            одна группа
-    GET /api/schedule?group=И-26-1&from=2026-10-23   неделя с этой даты (для проверки)"""
+    GET /api/schedule?group=И-26-1&date=2026-10-23   только этот день (для проверки)"""
     wanted = _normalize_group(request.query.get("group", ""))
     today = now_samara().strftime("%Y-%m-%d")
-    dates = _api_dates(request.query.get("from", ""), now_samara().date())
+    asked = request.query.get("date") or request.query.get("from") or ""    # from — виджет 8.0
+    dates = _api_date(asked, now_samara().date()) if asked else []
     if dates:
         await _api_fetch(dates)
     with API_LOCK:
-        if dates:
+        if asked:
             known = {**API_ARCHIVE, **API_DATA["days"]}
             days = {d: known[d] for d in dates if d in known}
         else:
