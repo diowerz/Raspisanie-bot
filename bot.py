@@ -361,6 +361,74 @@ def load_directory():
     ROOMS[:] = data.get('rooms', [])
     _add_to_directory(data.get('groups', []), data.get('teachers', []))
 
+# ---------- API: всё расписание одним файлом для виджета и любых клиентов ----------
+API_FILE = os.path.join(DATA_DIR, 'api.json')
+API_LOCK = threading.Lock()
+API_DATA = {"max": "", "checked": 0, "days": {}}     # days: дата -> {"updated": unix, "groups": {группа: [пары]}}
+API_SUBGROUP = re.compile(r'\s*\(?(п/гр\s*[\d, ]*\d)\)?')
+
+def _api_lesson(lesson) -> dict:
+    teacher, note, subgroup = lesson["teacher"] or "", lesson["note"] or "", ""
+    found = API_SUBGROUP.search(teacher) or API_SUBGROUP.search(note)
+    if found:
+        subgroup = found.group(1)
+        teacher = API_SUBGROUP.sub("", teacher).strip(" ,")
+        note = API_SUBGROUP.sub("", note).strip(" ,")
+    start, end = lesson["start_time"], lesson["end_time"]
+    return {"n": lesson["pair_num"], "s": start.hour * 60 + start.minute, "e": end.hour * 60 + end.minute,
+            "j": lesson["subject"], "c": lesson["cabinet"] or "", "t": teacher, "m": note,
+            "sg": subgroup, "d": bool(lesson["is_distance"])}
+
+def api_collect(soup, date_str):
+    """Вызывается после каждой удачной загрузки страницы дня. Отдельных запросов к сайту API не делает."""
+    field = soup.find("input", id="d")
+    cards = soup.find_all("section", class_="card")
+    if field is None and not cards and not _is_empty_day(soup):
+        return                                  # это не страница расписания
+    with API_LOCK:
+        API_DATA["checked"] = int(time.time())  # сайт отвечает, даже если на эту дату ничего не выложено
+        if field is not None and field.get("max"):
+            API_DATA["max"] = field["max"]
+    # сайт подставил другой день или расписания на дату нет
+    other_day = field is not None and field.get("value") and field["value"] != date_str
+    if other_day or (not cards and not _is_empty_day(soup)):
+        with API_LOCK:
+            _write_json(API_FILE, API_DATA)
+        return
+    groups = {}
+    for card in cards:
+        keys = dict.fromkeys(_normalize_group(word) for word in card.get("data-n", "").split())
+        lessons = [_api_lesson(l) for l in _slot_lessons(card, False)]
+        for key in keys:
+            if any(ch.isdigit() for ch in key):
+                groups[key] = lessons
+    today = datetime.now(SAMARA_TZ).strftime("%Y-%m-%d")
+    with API_LOCK:
+        API_DATA["days"][date_str] = {"updated": int(time.time()), "groups": groups}
+        for old in [d for d in API_DATA["days"] if d < today]:
+            del API_DATA["days"][old]
+        _write_json(API_FILE, API_DATA)
+
+def api_load():
+    data = _read_json(API_FILE, {})
+    if isinstance(data.get("days"), dict):
+        API_DATA.update(data)
+
+async def handle_api(request):
+    """GET /api/schedule            все группы
+    GET /api/schedule?group=И-26-1  одна группа"""
+    wanted = _normalize_group(request.query.get("group", ""))
+    today = now_samara().strftime("%Y-%m-%d")
+    with API_LOCK:
+        days = {d: v for d, v in sorted(API_DATA["days"].items()) if d >= today}
+        published, checked = API_DATA["max"], API_DATA["checked"]
+    if wanted:
+        days = {d: {"updated": v["updated"], "groups": {wanted: v["groups"].get(wanted, [])}}
+                for d, v in days.items()}
+    body = {"v": 1, "max": published, "checked": checked, "days": days}
+    return web.json_response(body, dumps=lambda o: json.dumps(o, ensure_ascii=False, separators=(",", ":")),
+                             headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"})
+
 # ---------- загрузка с сайта ----------
 class DayResult(list):
     partial = False      # не загрузился календарь
@@ -418,6 +486,10 @@ def get_day_page(url: str, max_age: float = PAGE_TTL):
                 PAGE_CACHE.pop(min(PAGE_CACHE, key=lambda k: PAGE_CACHE[k][0]), None)
         if soup is not None and url.startswith(f"{BASE_URL}/rasp/?d="):
             _discover(soup, r.text)
+            try:
+                api_collect(soup, url[-10:])
+            except Exception as e:          # API не должен ломать бота
+                logging.error(f"Ошибка API: {e}")
         return soup
 
 def _page_time(url):
@@ -3993,9 +4065,11 @@ async def main():
     load_user_settings()
     load_directory()
     load_notified()
+    api_load()
     warm_task = asyncio.create_task(warm_up())
     app = web.Application()
     app.router.add_post('/webhook/update', handle_webhook)
+    app.router.add_get('/api/schedule', handle_api)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, '0.0.0.0', WEBHOOK_PORT)
